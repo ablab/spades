@@ -9,10 +9,14 @@
 #include "test_utils.hpp"
 #include "barcode_index/barcode_index.hpp"
 #include "barcode_index/barcode_index_builder.hpp"
+#include "barcode_index/barcode_index_construction.hpp"
+#include "alignment/kmer_sequence_mapper.hpp"
 #include "io/binary/read_cloud.hpp"
 #include "random_graph.hpp"
+#include "tmp_folder_fixture.hpp"
 
 #include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
 
 using namespace debruijn_graph;
@@ -198,3 +202,117 @@ TEST(BarcodeIndex, SimpleBarcodeInfo) {
     EXPECT_EQ(info.GetRange().end_pos, 60);
 }
 
+
+namespace {
+
+// A toy read cloud dataset, with 10x read pairs simulated from a single 1kbp edge at 50bp intervals.
+class ReadCloudFixture : public ::testing::Test, public TmpFolderFixture {
+public:
+    static constexpr size_t K = 55;
+    static constexpr size_t READ_LENGTH = 100;
+    static constexpr size_t FRAME_SIZE = 100;
+    static constexpr unsigned MAPPING_K = 31;
+    const std::vector<std::string> barcodes = {"AAAACCCCGGGGTTTT", "ACGTACGTACGTACGT", "TTTTGGGGCCCCAAAA"};
+
+    ReadCloudFixture()
+            : TmpFolderFixture("tmp_read_clouds"), graph(K) {
+        auto v1 = graph.AddVertex();
+        auto v2 = graph.AddVertex();
+        genome = RandomSequence(1000);
+        edge = graph.AddEdge(v1, v2, genome);
+        WriteReads();
+    }
+
+    io::SequencingLibraryBase Library(io::LibraryType type) const {
+        io::SequencingLibraryBase lib;
+        lib.set_type(type);
+        lib.set_orientation(io::LibraryOrientation::FR);
+        if (type == io::LibraryType::TellSeqReads) {
+            lib.push_back_paired(tmp_folder() / "tellseq_1.fastq", tmp_folder() / "tellseq_2.fastq");
+            lib.push_back_aux(tmp_folder() / "tellseq_I1.fastq");
+        } else {
+            lib.push_back_paired(tmp_folder() / "10x_1.fastq", tmp_folder() / "10x_2.fastq");
+        }
+        return lib;
+    }
+
+    Graph graph;
+    Sequence genome;
+    EdgeId edge;
+
+private:
+    void WriteReads() {
+        std::ofstream l10x(tmp_folder() / "10x_1.fastq"), r10x(tmp_folder() / "10x_2.fastq");
+        std::ofstream lts(tmp_folder() / "tellseq_1.fastq"), rts(tmp_folder() / "tellseq_2.fastq"),
+                      ats(tmp_folder() / "tellseq_I1.fastq");
+        std::string qual(READ_LENGTH, 'I');
+        size_t n = 0;
+        for (size_t start = 0; start + 300 <= genome.size(); start += 50, ++n) {
+            std::string left = genome.Subseq(start, start + READ_LENGTH).str();
+            std::string right = (!genome.Subseq(start + 200, start + 300)).str();
+            bool has_barcode = start + 350 <= genome.size();
+            const std::string &bc = barcodes[n % barcodes.size()];
+            std::string name = "r" + std::to_string(n);
+
+            l10x << "@" << name << (has_barcode ? " BX:Z:" + bc : "") << "\n" << left << "\n+\n" << qual << "\n";
+            r10x << "@" << name << (has_barcode ? " BX:Z:" + bc : "") << "\n" << right << "\n+\n" << qual << "\n";
+            if (!has_barcode)
+                continue;
+            lts << "@" << name << "\n" << left << "\n+\n" << qual << "\n";
+            rts << "@" << name << "\n" << right << "\n+\n" << qual << "\n";
+            ats << "@" << name << "\n" << bc << "\n+\n" << std::string(bc.size(), 'I') << "\n";
+        }
+    }
+};
+
+}
+
+TEST_F(ReadCloudFixture, ConstructFrom10x) {
+    alignment::ShortKMerReadMapper mapper(graph, tmp_folder().string(), MAPPING_K, 1);
+    FrameBarcodeIndex<Graph> index(graph, 0);
+    ConstructBarcodeIndex(index, Library(io::LibraryType::Clouds10x), graph, mapper, FRAME_SIZE, 1);
+
+    EXPECT_EQ(index.GetFrameSize(), FRAME_SIZE);
+    auto stats = GetBarcodeIndexStats(index);
+    EXPECT_EQ(stats.barcodes, barcodes.size());
+    EXPECT_GT(stats.barcoded_reads, 0u);
+}
+
+TEST_F(ReadCloudFixture, TellSeqMatches10x) {
+    alignment::ShortKMerReadMapper mapper(graph, tmp_folder().string(), MAPPING_K, 1);
+    FrameBarcodeIndex<Graph> index10x(graph, 0), index_tellseq(graph, 0);
+    ConstructBarcodeIndex(index10x, Library(io::LibraryType::Clouds10x), graph, mapper, FRAME_SIZE, 1);
+    ConstructBarcodeIndex(index_tellseq, Library(io::LibraryType::TellSeqReads), graph, mapper, FRAME_SIZE, 1);
+
+    auto stats10x = GetBarcodeIndexStats(index10x), stats_tellseq = GetBarcodeIndexStats(index_tellseq);
+    EXPECT_EQ(stats_tellseq.barcodes, stats10x.barcodes);
+    EXPECT_EQ(stats_tellseq.barcoded_reads, stats10x.barcoded_reads);
+}
+
+TEST_F(ReadCloudFixture, RebuildAndReloadReplaceIndex) {
+    alignment::ShortKMerReadMapper mapper(graph, tmp_folder().string(), MAPPING_K, 1);
+    auto lib = Library(io::LibraryType::Clouds10x);
+    FrameBarcodeIndex<Graph> index(graph, 0);
+    ConstructBarcodeIndex(index, lib, graph, mapper, FRAME_SIZE, 1);
+    auto stats = GetBarcodeIndexStats(index);
+
+    ConstructBarcodeIndex(index, lib, graph, mapper, FRAME_SIZE, 1);
+    EXPECT_EQ(GetBarcodeIndexStats(index).barcoded_reads, stats.barcoded_reads);
+
+    auto bmap = tmp_folder() / "index";
+    io::binary::Save(bmap.string(), index);
+    EXPECT_TRUE(io::binary::Load(bmap.string(), index));
+    EXPECT_EQ(index.GetFrameSize(), FRAME_SIZE);
+    EXPECT_EQ(GetBarcodeIndexStats(index).barcoded_reads, stats.barcoded_reads);
+    EXPECT_EQ(GetBarcodeIndexStats(index).barcodes, stats.barcodes);
+}
+
+TEST(BarcodeIndex, ClearResetsFrameSize) {
+    Graph graph(55);
+    FrameBarcodeIndex<Graph> index(graph, 100);
+    EXPECT_TRUE(index.IsBuilt());
+    index.Clear();
+    EXPECT_FALSE(index.IsBuilt());
+    index.SetFrameSize(50);
+    EXPECT_EQ(index.GetFrameSize(), 50u);
+}
