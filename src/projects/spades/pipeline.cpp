@@ -19,6 +19,7 @@
 #include "extract_domains.hpp"
 #include "domain_graph_construction.hpp"
 #include "restricted_edges_filling.hpp"
+#include "barcode_index_construction.hpp"
 #include "library/library.hpp"
 #include "pipeline/graph_pack.hpp"
 #include "pipeline/stage.hpp"
@@ -42,7 +43,7 @@ static bool MetaCompatibleLibraries() {
     size_t paired_end_libs = 0, long_read_libs = 0;
     for (const auto &lib : libs) {
         auto type = lib.type();
-        paired_end_libs += (type == io::LibraryType::PairedEnd);
+        paired_end_libs += lib.is_paired_end();
         long_read_libs +=
             (type == io::LibraryType::TSLReads ||
              type == io::LibraryType::PacBioReads ||
@@ -58,6 +59,14 @@ static bool HybridLibrariesPresent() {
             return true;
 
     return false;
+}
+
+static size_t ReadCloudLibraryCount() {
+    size_t count = 0;
+    for (const auto &lib : cfg::get().ds.reads)
+        count += lib.is_read_cloud_lib();
+
+    return count;
 }
 
 static bool AssemblyGraphPresent() {
@@ -202,8 +211,10 @@ static void AddRepeatResolutionStages(StageManager &SPAdes) {
         SPAdes.add<debruijn_graph::SeriesAnalysis>();
 
     SPAdes.add<debruijn_graph::PairInfoCount>()
-          .add<debruijn_graph::DistanceEstimation>()
-          .add<debruijn_graph::RepeatResolution>();
+          .add<debruijn_graph::DistanceEstimation>();
+    if (ReadCloudLibraryCount())
+        SPAdes.add<debruijn_graph::BarcodeMapConstructionStage>();
+    SPAdes.add<debruijn_graph::RepeatResolution>();
 }
 
 class FakeStageOnlyforDataSyncDoesNothingElse : public spades::AssemblyStage {
@@ -229,6 +240,8 @@ void assemble_genome() {
                 !cfg::get().hm)) {
         // Disallow generic assembly graph inputs for now
         FATAL_PARAM_ERROR("Assembly graph inputs are supported only for plasmid / metaextrachromosomal and / bgc modes!");
+    } else if (ReadCloudLibraryCount() > 1) {
+        FATAL_PARAM_ERROR("Only one read-cloud (10x / TELL-Seq) library is currently supported");
     }
 
     INFO("Starting from stage: " << cfg::get().entry_point);

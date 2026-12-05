@@ -173,7 +173,10 @@ long_reads {
         unique_edge_priority 2.0
         min_significant_overlap 0
     }
+}
 
-
+read_cloud {
+    ; edges are split into frames of this length; barcodes are recorded per frame
+    frame_size 500
 }
 }
