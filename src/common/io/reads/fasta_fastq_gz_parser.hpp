@@ -68,17 +68,17 @@ public:
 
         if (seq_->qual.s && flags_.use_name && flags_.use_quality) {
             read = SingleRead(seq_->name.s ? seq_->name.s : "",
-                              seq_->comment.s ? seq_->comment.s : "",
+                              comment(),
                               seq_->seq.s, seq_->qual.s,
                               flags_.offset,
                               0, 0, flags_.validate);
         } else if (flags_.use_name && seq_->name.s) {
             read = SingleRead(seq_->name.s,
-                              seq_->comment.s ? seq_->comment.s : "",
+                              comment(),
                               seq_->seq.s,
                               0, 0, flags_.validate);
-        } else if (flags_.use_comment && seq_->comment.s) {
-            read = SingleRead("", seq_->comment.s,
+        } else if (flags_.use_comment && seq_->comment.l) {
+            read = SingleRead("", comment(),
                               seq_->seq.s,
                               0, 0, flags_.validate);
         } else
@@ -106,6 +106,10 @@ public:
     }
 
 private:
+    const char *comment() const {
+        return seq_->comment.l ? seq_->comment.s : "";
+    }
+
     /*
      * @variable File that is associated with gzipped data file.
      */
