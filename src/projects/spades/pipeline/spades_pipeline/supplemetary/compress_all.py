@@ -46,7 +46,7 @@ def compress_dataset_files(input_file, ext_python_modules_home, max_threads, log
         to_compress = []
         for reads_library in dataset_data:
             for key, value in reads_library.items():
-                if key.endswith("reads"):
+                if key.endswith("reads") or key == "aux":
                     compressed_reads_filenames = []
                     for reads_file in value:
                         compressed_reads_filenames.append(reads_file + ".gz")

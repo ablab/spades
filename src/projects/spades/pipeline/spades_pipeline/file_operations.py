@@ -229,6 +229,8 @@ def get_data_type(option):
         data_type = "single reads"
     elif option.endswith("-m") or option.endswith("-merged"):
         data_type = "merged reads"
+    elif option.endswith("-a"):
+        data_type = "aux"
     else:  # -rf, -ff, -fr
         data_type = "orientation"
     return data_type
@@ -240,6 +242,10 @@ def get_option_prefix(data):
         prefix = data[:data.find(':')]
         data = data[data.find(':') + 1:]
     return data, prefix
+
+
+def is_reads_key(key):
+    return key.endswith("reads") or key == "aux"
 
 
 def add_to_dataset(option, data, dataset_data):
@@ -256,7 +262,7 @@ def add_to_dataset(option, data, dataset_data):
             dataset_data[record_id]["type"] = options_storage.SHORT_READS_TYPES[lib_type]
         else:
             dataset_data[record_id]["type"] = lib_type
-    if data_type.endswith("reads"):
+    if is_reads_key(data_type):
         data, prefix = get_option_prefix(data)
         if prefix:
             options_storage.dict_of_prefixes[data] = '.' + prefix
@@ -289,7 +295,7 @@ def correct_dataset(dataset_data):
             if "orientation" in reads_library:
                 del reads_library["orientation"]
         if "orientation" not in reads_library:
-            if reads_library["type"] == "paired-end" or reads_library["type"] == "hq-mate-pairs":
+            if reads_library["type"] in ["paired-end", "hq-mate-pairs"] + options_storage.READ_CLOUD_TYPES:
                 reads_library["orientation"] = "fr"
             elif reads_library["type"] == "mate-pairs":
                 reads_library["orientation"] = "rf"
@@ -302,7 +308,7 @@ def relative2abs_paths(dataset_data, dirname):
     abs_paths_dataset_data = []
     for reads_library in dataset_data:
         for key, value in reads_library.items():
-            if key.endswith("reads"):
+            if is_reads_key(key):
                 abs_paths_reads = []
                 for reads_file in value:
                     abs_path = abspath(join(dirname, expanduser(reads_file)))
@@ -380,7 +386,7 @@ def check_dataset_reads(dataset_data, only_assembler, iontorrent):
             reads_library["number"] = lib_id + 1
 
         for key, value in reads_library.items():
-            if key.endswith("reads"):
+            if is_reads_key(key):
                 for reads_file in value:
                     check_file_existence(reads_file,
                                          "%s, library number: %d, library type: %s" %
@@ -404,6 +410,17 @@ def check_dataset_reads(dataset_data, only_assembler, iontorrent):
                   "with right paired reads (library number: %d, library type: %s)!" %
                   (lib_id + 1, reads_library["type"]), log,
                   exit_code=ErrorCode.InvalidParameter)
+        if reads_library["type"] == "tell-seq" and len(reads_library.get("aux", [])) != left_number:
+            error("TELL-Seq library needs one file with barcode reads (--tellseq-a) per pair of read files "
+                  "(library number: %d)!" % (lib_id + 1), log,
+                  exit_code=ErrorCode.InvalidParameter)
+        if "aux" in reads_library and reads_library["type"] != "tell-seq":
+            error("barcode (aux) reads can only be specified for TELL-Seq libraries "
+                  "(library number: %d, library type: %s)!" % (lib_id + 1, reads_library["type"]), log,
+                  exit_code=ErrorCode.InvalidParameter)
+    if len(get_lib_ids_by_type(dataset_data, options_storage.READ_CLOUD_TYPES)) > 1:
+        error("only one linked-read (10x / TELL-Seq) library is currently supported!", log,
+              exit_code=ErrorCode.InvalidParameter)
     if not len(all_files):
         error("you should specify at least one file with reads!", log,
               exit_code=ErrorCode.InvalidParameter)
@@ -451,7 +468,7 @@ def dataset_is_empty(dataset_data):
 def dataset_has_gzipped_reads(dataset_data):
     for reads_library in dataset_data:
         for key in reads_library:
-            if key.endswith("reads"):
+            if is_reads_key(key):
                 for reads_file in reads_library[key]:
                     if reads_file.endswith(".gz"):
                         return True
