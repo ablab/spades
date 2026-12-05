@@ -33,7 +33,7 @@ std::shared_ptr<SequenceMapper<Graph>> ChooseProperMapper(const graph_pack::Grap
         return std::make_shared<alignment::BWAReadMapper<Graph>>(graph);
     }
 
-    if (library.data().unmerged_read_length < gp.k() && library.type() == io::LibraryType::PairedEnd) {
+    if (library.data().unmerged_read_length < gp.k() && library.is_paired_end()) {
         INFO("Mapping PE reads shorter than K with BWA-mem mapper");
         return std::make_shared<alignment::BWAReadMapper<Graph>>(graph);
     }
@@ -207,7 +207,7 @@ void PairInfoCountBase::execute(graph_pack::GraphPack &gp, const char *,
                 unsigned filter_threshold = cfg::get().de.raw_filter_threshold;
 
                 // Only filter paired-end libraries
-                if (filter_threshold && lib.type() == io::LibraryType::PairedEnd) {
+                if (filter_threshold && lib.is_paired_end()) {
                     INFO("Filtering data for library #" << i);
                     filter = paired_info::FillEdgePairFilter(graph, *ChooseProperMapper(gp, lib), lib, edgepairs,
                                                              map_lib_func, num_readers);
