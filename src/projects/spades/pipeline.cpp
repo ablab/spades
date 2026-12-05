@@ -42,7 +42,7 @@ static bool MetaCompatibleLibraries() {
     size_t paired_end_libs = 0, long_read_libs = 0;
     for (const auto &lib : libs) {
         auto type = lib.type();
-        paired_end_libs += (type == io::LibraryType::PairedEnd);
+        paired_end_libs += lib.is_paired_end();
         long_read_libs +=
             (type == io::LibraryType::TSLReads ||
              type == io::LibraryType::PacBioReads ||
