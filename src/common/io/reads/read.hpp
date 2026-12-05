@@ -70,6 +70,10 @@ public:
         return name_;
     }
 
+    const std::string &getComment() const {
+        return comment_;
+    }
+
     size_t size() const {
         return seq_.size();
     }
@@ -163,6 +167,10 @@ public:
         name_ = s;
     }
 
+    void setComment(const char *s) {
+        comment_ = s;
+    }
+
     Read()
             : valid_(false), ltrim_(0), rtrim_(0), initial_size_(0) {
         ;
@@ -185,6 +193,7 @@ public:
 
 private:
     std::string name_;
+    std::string comment_;
     std::string seq_;
     std::string qual_;
     bool valid_;
@@ -220,7 +229,10 @@ public:
     }
 
     void print(std::ostream &outf, int offset) const {
-        outf << "@" << name_.c_str() << "\n";
+        outf << "@" << name_.c_str();
+        if (!comment_.empty())
+            outf << " " << comment_.c_str();
+        outf << "\n";
         for (int i = 0; i < ltrim_; ++i) outf << "N";
         outf << seq_.c_str();
         for (int i = 0; i < initial_size_ - rtrim_; ++i) outf << "N";
