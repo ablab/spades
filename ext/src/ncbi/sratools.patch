@@ -1,5 +1,5 @@
 diff --git a/build/env.cmake b/build/env.cmake
-index 5c5b6e4b..e5213f14 100644
+index 224eec75..422e6530 100644
 --- a/build/env.cmake
 +++ b/build/env.cmake
 @@ -96,20 +96,24 @@ else()
@@ -34,6 +34,15 @@ index 5c5b6e4b..e5213f14 100644
  endif ()
  
  if( "arm64" STREQUAL "${ARCH}" )
+@@ -813,7 +817,7 @@ if ( SINGLE_CONFIG )
+     if ( BUILD_TOOLS_INTERNAL )
+         set( VDB_COPY_DIR ${CMAKE_SOURCE_DIR}/tools/internal/vdb-copy )
+     endif()
+-    install( SCRIPT CODE
++    install( CODE
+         "execute_process( COMMAND /bin/sh -c        \
+             \"${CMAKE_SOURCE_DIR}/build/install.sh  \
+                 ${VDB_INCDIR}/kfg/ncbi              \
 diff --git a/tools/external/driver-tool/file-path.posix.cpp b/tools/external/driver-tool/file-path.posix.cpp
 index 73d558b4..abe3220f 100644
 --- a/tools/external/driver-tool/file-path.posix.cpp
@@ -59,14 +68,14 @@ index a9b6b980..6a17e153 100644
  #include <utility>
  #include "opt_string.hpp"
 diff --git a/tools/external/sra-search/searchblock.cpp b/tools/external/sra-search/searchblock.cpp
-index 4169412d..dfae813c 100644
+index 4169412d..c18685d9 100644
 --- a/tools/external/sra-search/searchblock.cpp
 +++ b/tools/external/sra-search/searchblock.cpp
 @@ -26,6 +26,7 @@
-
+ 
  #include "searchblock.hpp"
-
+ 
 +#include <algorithm>
  #include <cstring>
-
+ 
  #include <klib/rc.h>
