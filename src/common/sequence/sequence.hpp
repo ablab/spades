@@ -352,7 +352,7 @@ class Sequence {
 
     Rep rep_;
 
-    static constexpr bool is_short_rep(size_t size) { return size < ShortN; }
+    static constexpr bool is_short_rep(size_t size) { return size <= ShortN; }
 
     static constexpr size_t data_size(size_t size) {
         return (size + STN - 1) >> STNBits;
