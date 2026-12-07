@@ -1,10 +1,10 @@
 diff --git a/build/env.cmake b/build/env.cmake
-index 1fc82fcf..ff9b2ec8 100644
+index b3605372..6632e922 100644
 --- a/build/env.cmake
 +++ b/build/env.cmake
-@@ -106,10 +106,6 @@ endif ()
- # create variables based entirely upon OS
- if ( "mac" STREQUAL ${OS} )
+@@ -130,10 +130,6 @@ if( "bsd" STREQUAL ${OS} )
+     set( LMCHECK "" )
+ elseif ( "mac" STREQUAL ${OS} )
      add_compile_definitions( MAC BSD UNIX )
 -    set(CMAKE_C_ARCHIVE_CREATE   "<CMAKE_AR> Scr <TARGET> <LINK_FLAGS> <OBJECTS>")
 -    set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> Scr <TARGET> <LINK_FLAGS> <OBJECTS>")
@@ -13,3 +13,25 @@ index 1fc82fcf..ff9b2ec8 100644
  elseif( "linux" STREQUAL ${OS} )
      add_compile_definitions( LINUX UNIX )
      set( LMCHECK -lmcheck )
+@@ -398,7 +394,7 @@ include( ${CMAKE_CURRENT_SOURCE_DIR}/build/common.cmake )
+ 
+ if(NOT _NCBIVDB_CFG_PACKAGING)
+ if ( SINGLE_CONFIG )
+-    install( SCRIPT CODE
++    install( CODE
+         "execute_process(COMMAND /bin/bash -c \"${CMAKE_SOURCE_DIR}/build/install-root.sh ${VERSION} ${INST_INCDIR} ${INST_LIBDIR} \" )"
+     )
+ endif()
+diff --git a/libs/kfg/CMakeLists.txt b/libs/kfg/CMakeLists.txt
+index 62bdd833..3fa2bfff 100644
+--- a/libs/kfg/CMakeLists.txt
++++ b/libs/kfg/CMakeLists.txt
+@@ -57,7 +57,7 @@ add_compile_definitions (_ARCH_BITS=${BITS})
+ #set_source_files_properties(${KfgScanner} PROPERTIES COMPILE_FLAGS -D__STDC_VERSION__=199901L)
+ 
+ if ( SINGLE_CONFIG AND NOT _NCBIVDB_CFG_PACKAGING)
+-    install( SCRIPT CODE
++    install( CODE
+         "execute_process(COMMAND /bin/bash -c \"${CMAKE_CURRENT_SOURCE_DIR}/install.sh ${CMAKE_SOURCE_DIR}/interfaces/kfg/ncbi ${CMAKE_INSTALL_PREFIX}/lib64/ncbi /etc/ncbi ${CMAKE_SOURCE_DIR}/interfaces/kfg/ncbi/kfgsums \" )"
+     )
+ endif()
