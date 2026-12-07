@@ -1,4 +1,3 @@
-
 //***************************************************************************
 //* Copyright (c) 2023-2024 SPAdes team
 //* All Rights Reserved
@@ -11,15 +10,14 @@
 #pragma once
 
 #include <llvm/ADT/PointerIntPair.h>
+#include <llvm/Support/Compiler.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #include <type_traits>
 
 namespace adt {
-
-#define LIKELY(EXPR) __builtin_expect((bool)(EXPR), true)
-#define UNLIKELY(EXPR) __builtin_expect((bool)(EXPR), false)
 
 namespace impl {
 // Class holding the data for SmallPOD vector. It is expected that descendants
@@ -68,39 +66,39 @@ struct SmallPODVectorData {
         data_.setInt(0);
     }
 
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     bool empty() const {
         return data_.getInt() == 0 && data_.getPointer() == nullptr;
     }
 
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     vector_type *vector() const {
         return (data_.getInt() == 0 ?
                 static_cast<vector_type *>(data_.getPointer()) : nullptr);
     }
 
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     size_type size() const {
         const auto v = vector();
-        if (UNLIKELY(v != nullptr))
+        if (LLVM_UNLIKELY(v != nullptr))
             return v->size();
 
         return data_.getInt();
     }
 
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     pointer data() {
         const auto v = vector();
-        if (UNLIKELY(v != nullptr))
+        if (LLVM_UNLIKELY(v != nullptr))
             return v->data();
 
         return pointer(data_.getPointer());
     }
 
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     const_pointer cdata() const {
         const auto v = vector();
-        if (UNLIKELY(v != nullptr))
+        if (LLVM_UNLIKELY(v != nullptr))
             return v->data();
 
         return const_pointer(data_.getPointer());
@@ -108,7 +106,7 @@ struct SmallPODVectorData {
 
     size_t capacity() const {
         const auto v = vector();
-        if (UNLIKELY(v != nullptr))
+        if (LLVM_UNLIKELY(v != nullptr))
             return v->capacity();
 
         return data_.getInt();
@@ -130,7 +128,7 @@ struct HeapAllocatedStorage : public SmallPODVectorData<T> {
         void *data = this->data_.getPointer(), *new_data = data;
         size_t sz = this->data_.getInt(), new_sz = N;
 
-        if (UNLIKELY(sz == 0 && data != nullptr)) { // vector case
+        if (LLVM_UNLIKELY(sz == 0 && data != nullptr)) { // vector case
             vector_type *v = static_cast<vector_type *>(data);
             if (N > MaxSmall) {
                 v->resize(N);
@@ -147,7 +145,7 @@ struct HeapAllocatedStorage : public SmallPODVectorData<T> {
                 }
                 delete v;
             }
-        } else if (UNLIKELY(N > MaxSmall)) {
+        } else if (LLVM_UNLIKELY(N > MaxSmall)) {
             // Ok, we have to grow too much - allocate new vector
             vector_type *new_vector = new vector_type((T *) data, (T *) data + sz);
             new_vector->resize(N);
@@ -211,7 +209,7 @@ struct PreAllocatedStorage : public SmallPODVectorData<T> {
         void *data = this->data_.getPointer(), *new_data = data;
         size_t sz = this->data_.getInt(), new_sz = N;
 
-        if (UNLIKELY(sz == 0 && data != nullptr)) { // vector case
+        if (LLVM_UNLIKELY(sz == 0 && data != nullptr)) { // vector case
             vector_type *v = static_cast<vector_type *>(data);
             if (N > PreAllocated) {
                 v->resize(N);
@@ -228,7 +226,7 @@ struct PreAllocatedStorage : public SmallPODVectorData<T> {
                 }
                 delete v;
             }
-        } else if (UNLIKELY(N > PreAllocated)) {
+        } else if (LLVM_UNLIKELY(N > PreAllocated)) {
             // Ok, we have to grow too much - allocate new vector
             vector_type *new_vector = new vector_type((T *) data, (T *) data + sz);
             new_vector->resize(N);
@@ -267,11 +265,12 @@ struct HybridAllocatedStorage : public SmallPODVectorData<T> {
     }
 
     HybridAllocatedStorage(const HybridAllocatedStorage &that) {
-        // This will allocate memory and setup buffers as necessary
-        grow(that.size());
-
-        void *data = that.data_.getPointer(), *new_data = data;
-        memcpy(new_data, data, this->size() * sizeof(T));
+        // grow() points this object at its own storage. Copy the source
+        // elements there. The source pointer is not that storage, and in
+        // vector mode it is the vector object rather than the elements.
+        const size_type n = that.size();
+        grow(n);
+        memcpy(this->data(), that.cdata(), n * sizeof(T));
     }
 
     HybridAllocatedStorage(HybridAllocatedStorage &&that) {
@@ -306,7 +305,7 @@ struct HybridAllocatedStorage : public SmallPODVectorData<T> {
         if (sz == 0 && data == nullptr && N == 0)
             return;
 
-        if (UNLIKELY(sz == 0 && data != nullptr)) { // vector case
+        if (LLVM_UNLIKELY(sz == 0 && data != nullptr)) { // vector case
             vector_type *v = static_cast<vector_type *>(data);
             if (N > MaxSmall) {
                 v->resize(N);
@@ -327,14 +326,14 @@ struct HybridAllocatedStorage : public SmallPODVectorData<T> {
                 }
                 delete v;
             }
-        } else if (UNLIKELY(N > MaxSmall)) { // Ok, we have to grow too much - allocate new vector
+        } else if (LLVM_UNLIKELY(N > MaxSmall)) { // Ok, we have to grow too much - allocate new vector
             vector_type *new_vector = new vector_type((T *) data, (T *) data + sz);
             new_vector->resize(N);
             new_data = new_vector;
             new_sz = 0;
             if (sz > PreAllocated)
                 free(data);
-        } else if (UNLIKELY(sz > PreAllocated)) { // Heap-allocated storage
+        } else if (LLVM_UNLIKELY(sz > PreAllocated)) { // Heap-allocated storage
             if (N > sz) { // Realloc if necessary
                 new_data = realloc(data, N * sizeof(T));
                 new_sz = N;
@@ -349,7 +348,7 @@ struct HybridAllocatedStorage : public SmallPODVectorData<T> {
                 new_sz = 0;
             }
         } else { // Pre-allocated storage
-            if (UNLIKELY(N > PreAllocated)) { // Turn to heap-allocated storage
+            if (LLVM_UNLIKELY(N > PreAllocated)) { // Turn to heap-allocated storage
                 new_data = malloc(N * sizeof(T));
                 new_sz = N;
                 memcpy(new_data, data, sz * sizeof(T));
@@ -373,7 +372,9 @@ struct HybridAllocatedStorage : public SmallPODVectorData<T> {
 template<class T, class Container = impl::HybridAllocatedStorage<T>>
 class SmallPODVector {
     Container data_;
-    typedef SmallPODVector<T> self;
+    // Include Container. SmallPODVector<T> is only the default 3-inline list,
+    // so a 2-inline list would not use these as its copy and move operations.
+    typedef SmallPODVector<T, Container> self;
 
 public:
     typedef size_t size_type;
@@ -395,14 +396,14 @@ public:
 
 private:
     bool references_range(const void *v, const void *first, const void *last) const {
-     // Use std::less to avoid UB.
-     std::less<> less_than;
-     return !less_than(v, first) && less_than(v, last);
-   }
+        // Use std::less to avoid UB.
+        std::less<> less_than;
+        return !less_than(v, first) && less_than(v, last);
+    }
 
-   bool references_data(const void *v) const {
-     return references_range(v, this->begin(), this->end());
-   }
+    bool references_data(const void *v) const {
+        return references_range(v, this->begin(), this->end());
+    }
 
     template <class ArgType>
     iterator insert_one(const_iterator pos, ArgType &&value) {
@@ -476,15 +477,15 @@ public:
 
     size_type max_size() const { return size_type(-1) / sizeof(T); }
 
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     bool empty() const { return data_.empty(); }
 
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     size_type size() const { return data_.size(); }
 
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     pointer data() { return data_.data(); }
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     const_pointer cdata() const { return data_.cdata(); }
     size_t capacity() const { return data_.capacity(); }
 
@@ -502,12 +503,12 @@ public:
     reverse_iterator rend() { return reverse_iterator(begin()); }
     const_reverse_iterator rend() const { return const_reverse_iterator(begin()); }
 
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     reference operator[](size_type idx) {
         return begin()[idx];
     }
 
-    __attribute__((always_inline))
+    LLVM_ATTRIBUTE_ALWAYS_INLINE
     const_reference operator[](size_type idx) const {
         return begin()[idx];
     }
@@ -530,7 +531,7 @@ public:
 
     void push_back(const T &value) {
         const auto v = data_.vector();
-        if (UNLIKELY(v != nullptr)) {
+        if (LLVM_UNLIKELY(v != nullptr)) {
             v->push_back(value);
             return;
         }
@@ -631,9 +632,6 @@ public:
                                             rhs.begin(), rhs.end());
     }
 };
-
-#undef LIKELY
-#undef UNLIKELY
 
 } //adt
 #endif // __ADT_SMALL_POD_VECTOR__
