@@ -19,6 +19,7 @@
 
 #include "utils/parallel/openmp_wrapper.h"
 #include "utils/logger/logger.hpp"
+#include "utils/verify.hpp"
 
 namespace kmers {
 
@@ -99,6 +100,13 @@ class CQFProcessor {
     CQFKmerFilter &cqf_;
     CQFKmerFilter &local_cqf_;
     const unsigned thr_;
+
+    static void FailFull(const char *where) {
+        VERIFY_MSG(false,
+                   "CQF overflow during " << where
+                   << "; k-mer estimate was too low for coverage filtering");
+    }
+
 public:
     CQFProcessor(CQFKmerFilter &cqf,
                  CQFKmerFilter &local_cqf,
@@ -107,18 +115,20 @@ public:
     }
 
     void ProcessKmer(const RtSeq &/*kmer*/, uint64_t hash) {
-        // First try and insert in the main QF. If lock can't be
-        // acquired in the first attempt then insert the item in the
-        // local QF.
-        if (cqf_.lookup(hash, /* lock */ true) >= thr_)
+        // Cap at thr under one lock. On lock contention fall back to local CQF.
+        if (cqf_.add_capped(hash, thr_, /* lock */ true, /* spin */ false))
             return;
 
-        if (!cqf_.add(hash, /* count */ 1,
-                /* lock */ true, /* spin */ false)) {
-            local_cqf_.add(hash, /* count */ 1,
-                    /* lock */ false, /* spin */ false);
-            if (local_cqf_.insertions() > local_cqf_.slots() / 2)
-                cqf_.merge(local_cqf_);
+        if (cqf_.full())
+            FailFull("coverage filtering (main CQF)");
+
+        if (!local_cqf_.add_capped(hash, thr_, /* lock */ false, /* spin */ false)) {
+            if (local_cqf_.full())
+                FailFull("coverage filtering (local CQF)");
+        }
+        if (local_cqf_.insertions() > local_cqf_.slots() / 2) {
+            if (!cqf_.merge(local_cqf_))
+                FailFull("coverage filtering (merge into main CQF)");
         }
     }
 
@@ -275,7 +285,9 @@ void FillCoverageHistogram(qf::cqf &cqf, unsigned k, const Hasher &hasher, ReadS
 
     INFO("Merging local CQF");
     for (unsigned i = 0; i < stream_num; ++i) {
-        cqf.merge(local_cqfs[i]);
+        VERIFY_MSG(cqf.merge(local_cqfs[i]),
+                   "CQF overflow while merging local filters; "
+                   "k-mer estimate was too low for coverage filtering");
     }
 
     INFO("Total " << reads << " reads processed");

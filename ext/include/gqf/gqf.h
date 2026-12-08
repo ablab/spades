@@ -90,7 +90,7 @@ extern "C" {
 		 (then nothing is changed).  The count check and the insert happen
 		 under one lock.  Returns false only if the key had to be inserted
 		 but could not be (lock not acquired with spin == false, or the
-		 filter is full). */
+		 filter is full). */ /* SPADES_LOCAL */
 	bool qf_insert_capped(QF *qf, uint64_t key, uint64_t cap, bool lock, bool spin);
 
 	/* Remove count instances of this key/value combination. */
