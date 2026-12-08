@@ -532,6 +532,12 @@ static inline uint64_t find_first_empty_slot(QF *qf, uint64_t from)
 		if (t == 0)
 			break;
 		from = from + t;
+		if (from >= qf->metadata->xnslots) {
+			fprintf(stderr, "CQF is full: no empty slot left (%lu slots, %lu occupied)\n",
+			        (unsigned long)qf->metadata->xnslots,
+			        (unsigned long)qf->metadata->noccupied_slots);
+			abort();
+		}
 	} while(1);
 	return from;
 }

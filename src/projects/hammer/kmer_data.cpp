@@ -309,7 +309,13 @@ void KMerDataCounter::BuildKMerIndex(KMerData &data) {
 
       INFO("Filtering singleton k-mers");
 
-      KMerMultiplicityCounter mcounter(buffer_size);
+      // The CQF rounds the size up to a power of two and then doubles it, so the
+      // load factor (distinct k-mers / slots) ends up anywhere between 0.25 and 0.5.
+      // Close to 0.5 there is too little room left for the multi-slot counters of
+      // repeated k-mers plus the HLL estimation error, and the filter overflows
+      // (segfault in qf_insert, see #1291, #1368, #1594). Add 50% headroom so the
+      // load factor never exceeds ~0.33.
+      KMerMultiplicityCounter mcounter(buffer_size + buffer_size / 2);
 
       size_t n = 15, processed = 0;
       for (const auto &reads : cfg::get().dataset.reads()) {
