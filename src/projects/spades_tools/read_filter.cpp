@@ -173,7 +173,13 @@ int main(int argc, char* argv[]) {
 
         size_t kmers_cnt_est = kmers::EstimateCardinalityUpperBound(args.k, single_readers, hasher);
 
-        CQFKmerFilter cqf(kmers_cnt_est);
+        // Headroom so a borderline HLL estimate stays below the 95% refuse load.
+        static constexpr double kHeadroom = 1.2;
+        size_t cqf_maxn = size_t(double(kmers_cnt_est) * kHeadroom) + 1;
+        CQFKmerFilter cqf(cqf_maxn);
+        INFO("CQF for read filter: estimate " << kmers_cnt_est
+             << " k-mers, sizing maxn " << cqf_maxn
+             << " -> " << cqf.slots() << " slots");
         INFO("Filling kmer coverage");
         kmers::FillCoverageHistogram(cqf, args.k, hasher, single_readers, args.thr + 1);
         INFO("Kmer coverage filled");
