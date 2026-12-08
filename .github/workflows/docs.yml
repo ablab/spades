@@ -10,6 +10,7 @@ on:
     paths:
       - 'docs/**'
       - 'mkdocs.yml'
+      - 'VERSION'
 
 permissions:
   contents: write
