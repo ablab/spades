@@ -121,13 +121,29 @@ namespace mismatches {
         typedef Graph::EdgeId EdgeId;
         typedef phmap::node_hash_map<EdgeId, MismatchEdgeInfo> InnerMismatchStatistics;
         typedef typename InnerMismatchStatistics::const_iterator const_iterator;
-        InnerMismatchStatistics statistics_;
+        InnerMismatchStatistics statistics_;  // committed totals from finished libraries
+        // Per-library contribution; MPI serialize/merge transfers only this map.
+        InnerMismatchStatistics current_;
         std::vector<InnerMismatchStatistics> statistics_buffers_;
 
         typedef phmap::node_hash_map<EdgeId, adt::flat_set<uint32_t>> MismatchCandidates;
         MismatchCandidates candidates_;
 
         const Graph &g_;
+
+        static void MergeInto(InnerMismatchStatistics &target, InnerMismatchStatistics &source) {
+            for (auto &e_info: source) {
+                target[e_info.first] += e_info.second;
+                e_info.second.ClearValues();
+            }
+        }
+
+        void CommitCurrent() {
+            for (auto &e_info: current_) {
+                statistics_[e_info.first] += e_info.second;
+            }
+            current_.clear();
+        }
 
         template<typename Iter>
         void CollectPotentialMismatches(const graph_pack::GraphPack &gp, Iter b, Iter e, MismatchCandidates &candidates) {
@@ -259,13 +275,6 @@ namespace mismatches {
             }
         }
 
-        void Merge(InnerMismatchStatistics &other_statistics) {
-            for (auto &e_info: other_statistics) {
-                statistics_[e_info.first] += e_info.second;
-                e_info.second.ClearValues();
-            }
-        }
-
     public:
         MismatchStatistics(const graph_pack::GraphPack &gp) :
                 g_(gp.get<Graph>()) {
@@ -273,8 +282,10 @@ namespace mismatches {
         }
 
         void StartProcessLibrary(size_t threads_count) override {
+            CommitCurrent();
+            // Empty buffers: copying statistics_ re-added prior libraries once per thread.
             statistics_buffers_.clear();
-            statistics_buffers_.resize(threads_count, statistics_);
+            statistics_buffers_.resize(threads_count);
         }
 
         void StopProcessLibrary() override {
@@ -292,21 +303,27 @@ namespace mismatches {
         }
 
         void MergeBuffer(size_t thread_index) override {
-            Merge(statistics_buffers_[thread_index]);
+            MergeInto(current_, statistics_buffers_[thread_index]);
         }
 
         void Serialize(std::ostream &os) const override {
-            io::binary::BinWrite(os, statistics_);
+            io::binary::BinWrite(os, current_);
         }
 
         void Deserialize(std::istream &is) override {
-            io::binary::BinRead(is, statistics_);
+            io::binary::BinRead(is, current_);
         }
 
         void MergeFromStream(std::istream &is) override {
-            InnerMismatchStatistics other_statistics;
-            io::binary::BinRead(is, other_statistics);
-            Merge(other_statistics);
+            InnerMismatchStatistics other;
+            io::binary::BinRead(is, other);
+            for (auto &e_info: other) {
+                current_[e_info.first] += e_info.second;
+            }
+        }
+
+        void Finalize() {
+            CommitCurrent();
         }
 
         const_iterator begin() const {
@@ -435,6 +452,7 @@ namespace mismatches {
             proccess_lib_func_(&statistics, *mapper, single_streams);
         }
 
+        statistics.Finalize();
         return CorrectAllEdges(statistics);
     }
 
