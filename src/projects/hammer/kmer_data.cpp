@@ -211,7 +211,11 @@ class KMerMultiplicityCounter {
       : cqf_(size_t(double(size) * kHeadroom) + 1, [](const KMer &k) {
         auto h = k.GetHash();
         return h;
-      }) {}
+      }) {
+      INFO("CQF for singleton filter: estimate " << size
+           << " k-mers, sizing maxn " << size_t(double(size) * kHeadroom) + 1
+           << " -> " << cqf_.slots() << " slots");
+  }
 
   ~KMerMultiplicityCounter() {}
 

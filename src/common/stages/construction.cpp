@@ -187,8 +187,13 @@ class CoverageFilter: public Construction::Phase {
         INFO("Estimating k-mers cardinality");
         size_t kmers = EstimateCardinalityUpperBound(kplusone, read_streams, hasher, KmerFilter());
 
-        // Create main CQF using # of slots derived from estimated # of k-mers
-        storage().cqf.reset(new qf::cqf(kmers));
+        // Headroom so a borderline HLL estimate stays below the 95% refuse load.
+        static constexpr double kHeadroom = 1.2;
+        size_t cqf_maxn = size_t(double(kmers) * kHeadroom) + 1;
+        storage().cqf.reset(new qf::cqf(cqf_maxn));
+        INFO("CQF for coverage filter: estimate " << kmers
+             << " k-mers, sizing maxn " << cqf_maxn
+             << " -> " << storage().cqf->slots() << " slots");
 
         INFO("Building k-mer coverage histogram");
         FillCoverageHistogram(*storage().cqf, kplusone, hasher, read_streams, rthr, KmerFilter());

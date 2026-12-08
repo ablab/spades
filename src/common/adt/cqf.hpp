@@ -76,16 +76,21 @@ class cqf {
         QF nqf;
         qf_init(&nqf, 2 * num_slots_, num_hash_bits_, 0, 239);
 
-        merge(&nqf, &qf_);
+        bool ok = merge(&nqf, &qf_);
+        assert(ok && "CQF expand merge failed");
 
         qf_destroy(&qf_);
         memcpy(&qf_, &nqf, sizeof(qf_));
         num_slots_ = 2 * num_slots_;
     }
 
-    void merge(cqf &other) {
-        merge(&qf_, &other.qf_);
-        other.clear();
+    /// Merge other into this.  Returns false if an insert failed (filter
+    /// full); other may then be only partially consumed.
+    bool merge(cqf &other) {
+        bool ok = merge(&qf_, &other.qf_);
+        if (ok)
+            other.clear();
+        return ok;
     }
 
     void clear() {
@@ -109,16 +114,18 @@ class cqf {
     }
 
 private:
-    void merge(QF *qf, QF *other) {
+    bool merge(QF *qf, QF *other) {
         QFi other_cfi;
 
         if (qf_iterator(other, &other_cfi, 0)) {
             do {
                 uint64_t key = 0, value = 0, count = 0;
                 qfi_get(&other_cfi, &key, &value, &count);
-                qf_insert(qf, key, value, count, true, true);
+                if (!qf_insert(qf, key, value, count, true, true))
+                    return false;
             } while (!qfi_next(&other_cfi));
         }
+        return true;
     }
 
     QF qf_;

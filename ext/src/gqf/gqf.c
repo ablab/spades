@@ -1,3 +1,7 @@
+/* SPADES_LOCAL: CQF fixes for ablab/spades#318 (hang / corruption near full):
+   exact lock ranges, 95% refuse, saturating offsets, bounded empty-slot
+   search, qf_insert_capped. */
+
 #include <stdlib.h>
 #if 0
 #undef NDEBUG
@@ -41,7 +45,7 @@
    correctness. */
 #define NUM_SLOTS_TO_LOCK (1ULL<<12)
 
-#define METADATA_WORD(qf,field,slot_index) (get_block((qf), (slot_index) / SLOTS_PER_BLOCK)->field[((slot_index) % SLOTS_PER_BLOCK) / 64])
+#define METADATA_WORD(qf,lr,field,slot_index) (get_block((qf), (slot_index) / SLOTS_PER_BLOCK, (lr))->field[((slot_index) % SLOTS_PER_BLOCK) / 64])
 #define BITMASK(nbits) ((nbits) == 64 ? 0xffffffffffffffff : (1ULL << (nbits)) - 1ULL)
 #define MAX_VALUE(nbits) ((1ULL << (nbits)) - 1)
 #define BILLION 1000000000L
@@ -159,31 +163,28 @@ static inline void qf_spin_unlock(volatile int *lock)
 	return;
 }
 
-/* ---- Lock ranges -----------------------------------------------------
-   The old code locked the region of the hash bucket (plus the next one if
-   the bucket was near the region end) and assumed that no insert would
-   ever shift slots past that.  Near full, clusters get long, inserts do
-   shift past it, and two threads end up shifting the same slots: the
-   filter is silently corrupted.
-
-   Now a locking operation holds a contiguous range of regions [lo, hi]
-   and never touches a block outside it:
-   - forward: get_block() checks every block access and, if the block lies
-     past `hi`, first locks the regions up to it (lr_touch).  The range
-     grows exactly as far as the operation actually goes.  Locks are only
-     ever waited for in ascending order, so this cannot deadlock.
+/* ---- Lock ranges (SPADES_LOCAL) --------------------------------------
+   A locking operation holds a contiguous range of regions [lo, hi] and
+   never touches a block outside it.  Near full, clusters get long; locking
+   only the hash bucket's region lets two threads shift the same slots and
+   silently corrupt the filter.
+   - forward: get_block() takes qf_lockrange * (NULL if unlocked).  If the
+     block lies past `hi`, lr_touch locks the regions up to it.  The range
+     grows exactly as far as the operation goes.  Locks are only waited for
+     in ascending order, so this cannot deadlock.
    - backward: run_end()/block_offset() read a few blocks before the hash
-     bucket.  lr_acquire() works out which ones up front and only
-     try-locks those lower regions; if that fails it releases everything
-     and starts again from the lower region, in ascending order.
-   The range being held is kept in a thread-local pointer, so the check
-   in get_block() needs no extra arguments. */
+     bucket.  lr_acquire() works out which ones up front and only try-locks
+     those lower regions; if that fails it releases everything and starts
+     again from the lower region, in ascending order.
+   lr->spin is the top-level spin flag for the whole op; lr_extend uses it
+   and sets lr->ok = false if a try-lock fails so the caller can release
+   and return without waiting. */
 typedef struct {
 	const QF *qf;
 	uint64_t lo, hi;   /* held regions */
+	bool spin;         /* top-level spin flag; lr_extend must honour it */
+	bool ok;           /* false if a non-blocking extend failed */
 } qf_lockrange;
-
-static __thread qf_lockrange *qf_cur_lr = NULL;
 
 static inline bool qf_lock_region(QF *qf, uint64_t region, bool spin)
 {
@@ -195,7 +196,10 @@ static inline bool qf_lock_region(QF *qf, uint64_t region, bool spin)
 #endif
 }
 
-static void lr_extend(qf_lockrange *lr, uint64_t region)
+/* Grow the held range up to `region` (region >= lo).  Returns false and
+   sets lr->ok = false if spin is false and a try-lock fails; the range is
+   left unchanged for the failed region. */
+static bool lr_extend(qf_lockrange *lr, uint64_t region)
 {
 	if (region < lr->lo) {
 		/* Cannot wait for a lower lock while holding higher ones.
@@ -205,25 +209,63 @@ static void lr_extend(qf_lockrange *lr, uint64_t region)
 		abort();
 	}
 	while (lr->hi < region) {
-		lr->hi++;
-		qf_lock_region((QF *)lr->qf, lr->hi, true);
+		uint64_t next = lr->hi + 1;
+		if (!qf_lock_region((QF *)lr->qf, next, lr->spin)) {
+			lr->ok = false;
+			return false;
+		}
+		lr->hi = next;
 	}
+	return true;
 }
 
-static inline void lr_touch(const QF *qf, uint64_t block_index)
+static inline bool lr_touch(qf_lockrange *lr, uint64_t block_index)
 {
-	qf_lockrange *lr = qf_cur_lr;
-	if (lr && lr->qf == qf) {
+	if (!lr || !lr->ok)
+		return lr ? lr->ok : true;
+	{
 		uint64_t region = block_index * SLOTS_PER_BLOCK / NUM_SLOTS_TO_LOCK;
 		if (region > lr->hi || region < lr->lo)
-			lr_extend(lr, region);
+			return lr_extend(lr, region);
 	}
+	return true;
+}
+
+/* Before mutating at/through slot_index: hold its block.  When spin is false
+   and a write there may RMW into the next block, also try-lock that block so
+   failure aborts with no mutation.  spin=true skips the eager next-block lock
+   (set_slot extends on demand and waits). */
+static bool lr_ensure_write_span(qf_lockrange *lr, const QF *qf,
+																 uint64_t slot_index)
+{
+	uint64_t blk;
+	if (!lr)
+		return true;
+	blk = slot_index / SLOTS_PER_BLOCK;
+	if (!lr_touch(lr, blk))
+		return false;
+	if (!lr->spin && blk + 1 < qf->metadata->nblocks) {
+		bool may_straddle = false;
+#if BITS_PER_SLOT == 8 || BITS_PER_SLOT == 16 || BITS_PER_SLOT == 32 || BITS_PER_SLOT == 64
+		(void)qf;
+#elif BITS_PER_SLOT > 0
+		may_straddle =
+			(slot_index % SLOTS_PER_BLOCK) * BITS_PER_SLOT / 8 + 8 >
+			SLOTS_PER_BLOCK * BITS_PER_SLOT / 8;
+#else
+		may_straddle =
+			(slot_index % SLOTS_PER_BLOCK) * qf->metadata->bits_per_slot / 8 + 8 >
+			SLOTS_PER_BLOCK * qf->metadata->bits_per_slot / 8;
+#endif
+		if (may_straddle && !lr_touch(lr, blk + 1))
+			return false;
+	}
+	return lr->ok;
 }
 
 static inline void lr_release(QF *qf, qf_lockrange *lr)
 {
 	uint64_t r;
-	qf_cur_lr = NULL;
 	for (r = lr->lo; r <= lr->hi; r++)
 		qf_spin_unlock(&qf->mem->locks[r]);
 }
@@ -374,15 +416,17 @@ static inline uint64_t bitselectv(const uint64_t val, int ignore, int rank)
 }
 
 #if BITS_PER_SLOT > 0
-static inline qfblock * get_block(const QF *qf, uint64_t block_index)
+static inline qfblock * get_block(const QF *qf, uint64_t block_index,
+																	qf_lockrange *lr)
 {
-	lr_touch(qf, block_index);
+	lr_touch(lr, block_index);
 	return &qf->blocks[block_index];
 }
 #else
-static inline qfblock * get_block(const QF *qf, uint64_t block_index)
+static inline qfblock * get_block(const QF *qf, uint64_t block_index,
+																	qf_lockrange *lr)
 {
-	lr_touch(qf, block_index);
+	lr_touch(lr, block_index);
 	return (qfblock *)(((char *)qf->blocks) + block_index * (sizeof(qfblock) +
 																													 SLOTS_PER_BLOCK *
 																													 qf->metadata->bits_per_slot /
@@ -390,28 +434,31 @@ static inline qfblock * get_block(const QF *qf, uint64_t block_index)
 }
 #endif
 
-static inline int is_runend(const QF *qf, uint64_t index)
+static inline int is_runend(const QF *qf, uint64_t index, qf_lockrange *lr)
 {
-	return (METADATA_WORD(qf, runends, index) >> ((index % SLOTS_PER_BLOCK) % 64)) & 1ULL;
+	return (METADATA_WORD(qf, lr, runends, index) >> ((index % SLOTS_PER_BLOCK) % 64)) & 1ULL;
 }
 
-static inline int is_occupied(const QF *qf, uint64_t index)
+static inline int is_occupied(const QF *qf, uint64_t index, qf_lockrange *lr)
 {
-	return (METADATA_WORD(qf, occupieds, index) >> ((index % SLOTS_PER_BLOCK) % 64)) & 1ULL;
+	return (METADATA_WORD(qf, lr, occupieds, index) >> ((index % SLOTS_PER_BLOCK) % 64)) & 1ULL;
 }
 
 #if BITS_PER_SLOT == 8 || BITS_PER_SLOT == 16 || BITS_PER_SLOT == 32 || BITS_PER_SLOT == 64
 
-static inline uint64_t get_slot(const QF *qf, uint64_t index)
+static inline uint64_t get_slot(const QF *qf, uint64_t index, qf_lockrange *lr)
 {
 	assert(index < qf->metadata->xnslots);
-	return get_block(qf, index / SLOTS_PER_BLOCK)->slots[index % SLOTS_PER_BLOCK];
+	return get_block(qf, index / SLOTS_PER_BLOCK, lr)->slots[index % SLOTS_PER_BLOCK];
 }
 
-static inline void set_slot(const QF *qf, uint64_t index, uint64_t value)
+static inline void set_slot(const QF *qf, uint64_t index, uint64_t value, qf_lockrange *lr)
 {
 	assert(index < qf->metadata->xnslots);
-	get_block(qf, index / SLOTS_PER_BLOCK)->slots[index % SLOTS_PER_BLOCK] =
+	qfblock *b = get_block(qf, index / SLOTS_PER_BLOCK, lr);
+	if (lr && !lr->ok)
+		return;
+	b->slots[index % SLOTS_PER_BLOCK] =
 		value & BITMASK(qf->metadata->bits_per_slot);
 }
 
@@ -419,26 +466,26 @@ static inline void set_slot(const QF *qf, uint64_t index, uint64_t value)
 
 /* Little-endian code ....  Big-endian is TODO */
 
-static inline uint64_t get_slot(const QF *qf, uint64_t index)
+static inline uint64_t get_slot(const QF *qf, uint64_t index, qf_lockrange *lr)
 {
 	/* Should use __uint128_t to support up to 64-bit remainders, but gcc seems to generate buggy code.  :/  */
 	assert(index < qf->metadata->xnslots);
-	uint64_t *p = (uint64_t *)&get_block(qf, index /
-																			 SLOTS_PER_BLOCK)->slots[(index %
+	uint64_t *p = (uint64_t *)&get_block(qf, index / SLOTS_PER_BLOCK, lr)->slots[(index %
 																																SLOTS_PER_BLOCK)
 																			 * BITS_PER_SLOT / 8];
 	return (uint64_t)(((*p) >> (((index % SLOTS_PER_BLOCK) * BITS_PER_SLOT) %
 															8)) & BITMASK(BITS_PER_SLOT));
 }
 
-static inline void set_slot(const QF *qf, uint64_t index, uint64_t value)
+static inline void set_slot(const QF *qf, uint64_t index, uint64_t value, qf_lockrange *lr)
 {
 	/* Should use __uint128_t to support up to 64-bit remainders, but gcc seems to generate buggy code.  :/  */
 	assert(index < qf->metadata->xnslots);
-	uint64_t *p = (uint64_t *)&get_block(qf, index /
-																			 SLOTS_PER_BLOCK)->slots[(index %
+	uint64_t *p = (uint64_t *)&get_block(qf, index / SLOTS_PER_BLOCK, lr)->slots[(index %
 																																SLOTS_PER_BLOCK)
 																			 * BITS_PER_SLOT / 8];
+	if (lr && !lr->ok)
+		return;
 	uint64_t t = *p;
 	uint64_t mask = BITMASK(BITS_PER_SLOT);
 	uint64_t v = value;
@@ -454,31 +501,32 @@ static inline void set_slot(const QF *qf, uint64_t index, uint64_t value)
 
 /* Little-endian code ....  Big-endian is TODO */
 
-static inline uint64_t get_slot(const QF *qf, uint64_t index)
+static inline uint64_t get_slot(const QF *qf, uint64_t index, qf_lockrange *lr)
 {
 	assert(index < qf->metadata->xnslots);
 	/* Should use __uint128_t to support up to 64-bit remainders, but gcc seems to generate buggy code.  :/  */
-	uint64_t *p = (uint64_t *)&get_block(qf, index /
-																			 SLOTS_PER_BLOCK)->slots[(index %
+	uint64_t *p = (uint64_t *)&get_block(qf, index / SLOTS_PER_BLOCK, lr)->slots[(index %
 																																SLOTS_PER_BLOCK)
 																			 * qf->metadata->bits_per_slot / 8];
 	return (uint64_t)(((*p) >> (((index % SLOTS_PER_BLOCK) * qf->metadata->bits_per_slot)
 															% 8)) & BITMASK(qf->metadata->bits_per_slot));
 }
 
-static inline void set_slot(const QF *qf, uint64_t index, uint64_t value)
+static inline void set_slot(const QF *qf, uint64_t index, uint64_t value, qf_lockrange *lr)
 {
 	assert(index < qf->metadata->xnslots);
 	/* Should use __uint128_t to support up to 64-bit remainders, but gcc seems to generate buggy code.  :/  */
-	uint64_t *p = (uint64_t *)&get_block(qf, index /
-																			 SLOTS_PER_BLOCK)->slots[(index %
-																																SLOTS_PER_BLOCK)
-																			 * qf->metadata->bits_per_slot / 8];
-	/* This read-modify-write of 8 bytes can reach into the header of the
-	   next block, which must then be locked as well. */
+	/* Lock current and, if the 8-byte RMW may reach the next block, that
+	   block too — before any write. */
+	lr_touch(lr, index / SLOTS_PER_BLOCK);
 	if ((index % SLOTS_PER_BLOCK) * qf->metadata->bits_per_slot / 8 + 8 >
 			SLOTS_PER_BLOCK * qf->metadata->bits_per_slot / 8)
-		lr_touch(qf, index / SLOTS_PER_BLOCK + 1);
+		lr_touch(lr, index / SLOTS_PER_BLOCK + 1);
+	if (lr && !lr->ok)
+		return;
+	uint64_t *p = (uint64_t *)&get_block(qf, index / SLOTS_PER_BLOCK, lr)->slots[(index %
+																																SLOTS_PER_BLOCK)
+																			 * qf->metadata->bits_per_slot / 8];
 	uint64_t t = *p;
 	uint64_t mask = BITMASK(qf->metadata->bits_per_slot);
 	uint64_t v = value;
@@ -492,39 +540,38 @@ static inline void set_slot(const QF *qf, uint64_t index, uint64_t value)
 
 #endif
 
-static inline uint64_t run_end(const QF *qf, uint64_t hash_bucket_index);
+static inline uint64_t run_end(const QF *qf, uint64_t hash_bucket_index, qf_lockrange *lr);
 
 /* Saturating add to a block's offset field.  A saturated offset means
-   "too large to store"; block_offset() then recomputes the real value. */
-static inline void block_offset_add(const QF *qf, uint64_t blockidx, uint64_t delta)
+   "too large to store"; block_offset(lr) then recomputes the real value. */
+static inline void block_offset_add(const QF *qf, uint64_t blockidx, uint64_t delta, qf_lockrange *lr)
 {
 	const uint64_t max = BITMASK(8*sizeof(qf->blocks[0].offset));
-	uint64_t cur = get_block(qf, blockidx)->offset;
-	get_block(qf, blockidx)->offset = (cur + delta < max) ? cur + delta : max;
+	uint64_t cur = get_block(qf, blockidx, lr)->offset;
+	get_block(qf, blockidx, lr)->offset = (cur + delta < max) ? cur + delta : max;
 }
 
-static inline uint64_t block_offset(const QF *qf, uint64_t blockidx)
+static inline uint64_t block_offset(const QF *qf, uint64_t blockidx, qf_lockrange *lr)
 {
 	/* If we have extended counters and a 16-bit (or larger) offset
 		 field, then we can safely ignore the possibility of overflowing
 		 that field. */
 	if (sizeof(qf->blocks[0].offset) > 1 || 
-			get_block(qf, blockidx)->offset < BITMASK(8*sizeof(qf->blocks[0].offset)))
-		return get_block(qf, blockidx)->offset;
+			get_block(qf, blockidx, lr)->offset < BITMASK(8*sizeof(qf->blocks[0].offset)))
+		return get_block(qf, blockidx, lr)->offset;
 
-	return run_end(qf, SLOTS_PER_BLOCK * blockidx - 1) - SLOTS_PER_BLOCK *
+	return run_end(qf, SLOTS_PER_BLOCK * blockidx - 1, lr) - SLOTS_PER_BLOCK *
 		blockidx + 1;
 }
 
-static inline uint64_t run_end(const QF *qf, uint64_t hash_bucket_index)
+static inline uint64_t run_end(const QF *qf, uint64_t hash_bucket_index, qf_lockrange *lr)
 {
 	uint64_t bucket_block_index       = hash_bucket_index / SLOTS_PER_BLOCK;
 	uint64_t bucket_intrablock_offset = hash_bucket_index % SLOTS_PER_BLOCK;
-	uint64_t bucket_blocks_offset = block_offset(qf, bucket_block_index);
+	uint64_t bucket_blocks_offset = block_offset(qf, bucket_block_index, lr);
 
-	// uint64_t bucket_intrablock_rank   = bitrankv(get_block(qf, bucket_block_index)->occupieds, METADATA_WORDS_PER_BLOCK, bucket_intrablock_offset);
-	uint64_t bucket_intrablock_rank   = bitrank(get_block(qf,
-																												bucket_block_index)->occupieds[0],
+	// uint64_t bucket_intrablock_rank   = bitrankv(get_block(qf, bucket_block_index, lr)->occupieds, METADATA_WORDS_PER_BLOCK, bucket_intrablock_offset);
+	uint64_t bucket_intrablock_rank   = bitrank(get_block(qf, bucket_block_index, lr)->occupieds[0],
 																							bucket_intrablock_offset);
 
 	if (bucket_intrablock_rank == 0) {
@@ -539,9 +586,8 @@ static inline uint64_t run_end(const QF *qf, uint64_t hash_bucket_index)
 		SLOTS_PER_BLOCK;
 	uint64_t runend_ignore_bits  = bucket_blocks_offset % SLOTS_PER_BLOCK;
 	uint64_t runend_rank         = bucket_intrablock_rank - 1;
-	// uint64_t runend_block_offset = bitselectv(get_block(qf, runend_block_index)->runends, METADATA_WORDS_PER_BLOCK, runend_ignore_bits, runend_rank);
-	uint64_t runend_block_offset = bitselectv(get_block(qf,
-																											runend_block_index)->runends[0],
+	// uint64_t runend_block_offset = bitselectv(get_block(qf, runend_block_index, lr)->runends, METADATA_WORDS_PER_BLOCK, runend_ignore_bits, runend_rank);
+	uint64_t runend_block_offset = bitselectv(get_block(qf, runend_block_index, lr)->runends[0],
 																						runend_ignore_bits, runend_rank);
 	if (runend_block_offset == SLOTS_PER_BLOCK) {
 		if (bucket_blocks_offset == 0 && bucket_intrablock_rank == 0) {
@@ -549,15 +595,13 @@ static inline uint64_t run_end(const QF *qf, uint64_t hash_bucket_index)
 			return hash_bucket_index;
 		} else {
 			do {
-				// runend_rank        -= popcntv(get_block(qf, runend_block_index)->runends, METADATA_WORDS_PER_BLOCK, runend_ignore_bits);
-				runend_rank        -= popcntv(get_block(qf,
-																								runend_block_index)->runends[0],
+				// runend_rank        -= popcntv(get_block(qf, runend_block_index, lr)->runends, METADATA_WORDS_PER_BLOCK, runend_ignore_bits);
+				runend_rank        -= popcntv(get_block(qf, runend_block_index, lr)->runends[0],
 																			runend_ignore_bits);
 				runend_block_index++;
 				runend_ignore_bits  = 0;
-				// runend_block_offset = bitselectv(get_block(qf, runend_block_index)->runends, METADATA_WORDS_PER_BLOCK, runend_ignore_bits, runend_rank);
-				runend_block_offset = bitselectv(get_block(qf,
-																									 runend_block_index)->runends[0],
+				// runend_block_offset = bitselectv(get_block(qf, runend_block_index, lr)->runends, METADATA_WORDS_PER_BLOCK, runend_ignore_bits, runend_rank);
+				runend_block_offset = bitselectv(get_block(qf, runend_block_index, lr)->runends[0],
 																				 runend_ignore_bits, runend_rank);
 			} while (runend_block_offset == SLOTS_PER_BLOCK);
 		}
@@ -570,9 +614,9 @@ static inline uint64_t run_end(const QF *qf, uint64_t hash_bucket_index)
 		return runend_index;
 }
 
-static inline int offset_lower_bound(const QF *qf, uint64_t slot_index)
+static inline int offset_lower_bound(const QF *qf, uint64_t slot_index, qf_lockrange *lr)
 {
-	const qfblock * b = get_block(qf, slot_index / SLOTS_PER_BLOCK);
+	const qfblock * b = get_block(qf, slot_index / SLOTS_PER_BLOCK, lr);
 	const uint64_t slot_offset = slot_index % SLOTS_PER_BLOCK;
 	const uint64_t boffset = b->offset;
 	const uint64_t occupieds = b->occupieds[0] & BITMASK(slot_offset+1);
@@ -584,38 +628,40 @@ static inline int offset_lower_bound(const QF *qf, uint64_t slot_index)
 	return boffset - slot_offset + popcnt(occupieds);
 }
 
-static inline int is_empty(const QF *qf, uint64_t slot_index)
+static inline int is_empty(const QF *qf, uint64_t slot_index, qf_lockrange *lr)
 {
-	return offset_lower_bound(qf, slot_index) == 0;
+	return offset_lower_bound(qf, slot_index, lr) == 0;
 }
 
-/* static inline int is_empty(const QF *qf, uint64_t slot_index) */
+/* static inline int is_empty(const QF *qf, uint64_t slot_index, qf_lockrange *lr) */
 /* { */
-/* 	return get_slot(qf, slot_index) == 0 */
-/* 		&& !is_occupied(qf, slot_index)  */
-/* 		&& !is_runend(qf, slot_index) */
-/* 		&& run_end(qf, slot_index) == slot_index; */
+/* 	return get_slot(qf, slot_index, lr) == 0 */
+/* 		&& !is_occupied(qf, slot_index, lr)  */
+/* 		&& !is_runend(qf, slot_index, lr) */
+/* 		&& run_end(qf, slot_index, lr) == slot_index; */
 /* } */
 
-static inline int might_be_empty(const QF *qf, uint64_t slot_index)
+static inline int might_be_empty(const QF *qf, uint64_t slot_index, qf_lockrange *lr)
 {
-	return !is_occupied(qf, slot_index)
-		&& !is_runend(qf, slot_index);
+	return !is_occupied(qf, slot_index, lr)
+		&& !is_runend(qf, slot_index, lr);
 }
 
-static inline int probably_is_empty(const QF *qf, uint64_t slot_index)
+static inline int probably_is_empty(const QF *qf, uint64_t slot_index, qf_lockrange *lr)
 {
-	return get_slot(qf, slot_index) == 0
-		&& !is_occupied(qf, slot_index)
-		&& !is_runend(qf, slot_index);
+	return get_slot(qf, slot_index, lr) == 0
+		&& !is_occupied(qf, slot_index, lr)
+		&& !is_runend(qf, slot_index, lr);
 }
 
 /* Returns the first empty slot at or after `from`, or a value >=
    xnslots if there is no empty slot left (the filter is full). */
-static inline uint64_t find_first_empty_slot(QF *qf, uint64_t from)
+static inline uint64_t find_first_empty_slot(QF *qf, uint64_t from, qf_lockrange *lr)
 {
 	while (from < qf->metadata->xnslots) {
-		int t = offset_lower_bound(qf, from);
+		int t = offset_lower_bound(qf, from, lr);
+		if (lr && !lr->ok)
+			return qf->metadata->xnslots;
 		assert(t>=0);
 		if (t == 0)
 			return from;
@@ -627,8 +673,8 @@ static inline uint64_t find_first_empty_slot(QF *qf, uint64_t from)
 
 /* Start a locked operation on `bucket`: lock its region and every lower
    region the operation will read.  Those are the block holding bucket-1
-   (run_end(bucket-1)) and, while that block's 8-bit offset is saturated,
-   the block before it (block_offset() then falls back to run_end() of the
+   (run_end(bucket-1, lr)) and, while that block's 8-bit offset is saturated,
+   the block before it (block_offset(lr) then falls back to run_end(lr) of the
    previous block).  Everything at or after the bucket is locked on demand
    by get_block().  Returns false (holding nothing) only if !spin and a
    lock was busy. */
@@ -637,6 +683,10 @@ static bool lr_acquire(QF *qf, qf_lockrange *lr, uint64_t bucket, bool spin)
 	const uint64_t top = bucket / NUM_SLOTS_TO_LOCK;
 	const uint64_t saturated = BITMASK(8*sizeof(qf->blocks[0].offset));
 	uint64_t lo = top, r;
+
+	lr->qf = qf;
+	lr->spin = spin;
+	lr->ok = true;
 
 	for (;;) {
 		for (r = lo; r <= top; r++) {
@@ -664,7 +714,7 @@ static bool lr_acquire(QF *qf, qf_lockrange *lr, uint64_t bucket, bool spin)
 			if (restart)
 				break;
 			if (blk == 0 || sizeof(qf->blocks[0].offset) > 1 ||
-					get_block(qf, blk)->offset < saturated)
+					get_block(qf, blk, lr)->offset < saturated)
 				break;
 			blk--;
 		}
@@ -678,8 +728,6 @@ static bool lr_acquire(QF *qf, qf_lockrange *lr, uint64_t bucket, bool spin)
 			return false;
 	}
 
-	lr->qf = qf;
-	qf_cur_lr = lr;
 	return true;
 }
 
@@ -697,7 +745,7 @@ static inline uint64_t shift_into_b(const uint64_t a, const uint64_t b,
 #if BITS_PER_SLOT == 8 || BITS_PER_SLOT == 16 || BITS_PER_SLOT == 32 || BITS_PER_SLOT == 64
 
 static inline void shift_remainders(QF *qf, uint64_t start_index, uint64_t
-																		empty_index)
+																		empty_index, qf_lockrange *lr)
 {
 	uint64_t start_block  = start_index / SLOTS_PER_BLOCK;
 	uint64_t start_offset = start_index % SLOTS_PER_BLOCK;
@@ -707,26 +755,25 @@ static inline void shift_remainders(QF *qf, uint64_t start_index, uint64_t
 	assert (start_index <= empty_index && empty_index < qf->metadata->xnslots);
 
 	while (start_block < empty_block) {
-		memmove(&get_block(qf, empty_block)->slots[1], 
-						&get_block(qf, empty_block)->slots[0],
+		memmove(&get_block(qf, empty_block, lr)->slots[1], 
+						&get_block(qf, empty_block, lr)->slots[0],
 						empty_offset * sizeof(qf->blocks[0].slots[0]));
-		get_block(qf, empty_block)->slots[0] = get_block(qf,
-																										 empty_block-1)->slots[SLOTS_PER_BLOCK-1];
+		get_block(qf, empty_block, lr)->slots[0] = get_block(qf, empty_block-1, lr)->slots[SLOTS_PER_BLOCK-1];
 		empty_block--;
 		empty_offset = SLOTS_PER_BLOCK-1;
 	}
 
-	memmove(&get_block(qf, empty_block)->slots[start_offset+1], 
-					&get_block(qf, empty_block)->slots[start_offset],
+	memmove(&get_block(qf, empty_block, lr)->slots[start_offset+1], 
+					&get_block(qf, empty_block, lr)->slots[start_offset],
 					(empty_offset - start_offset) * sizeof(qf->blocks[0].slots[0]));
 }
 
 #else
 
-#define REMAINDER_WORD(qf, i) ((uint64_t *)&(get_block(qf, (i)/qf->metadata->bits_per_slot)->slots[8 * ((i) % qf->metadata->bits_per_slot)]))
+#define REMAINDER_WORD(qf, lr, i) ((uint64_t *)&(get_block(qf, (i)/qf->metadata->bits_per_slot, (lr))->slots[8 * ((i) % qf->metadata->bits_per_slot)]))
 
 static inline void shift_remainders(QF *qf, const uint64_t start_index, const
-																		uint64_t empty_index)
+																		uint64_t empty_index, qf_lockrange *lr)
 {
 	uint64_t last_word = (empty_index + 1) * qf->metadata->bits_per_slot / 64;
 	const uint64_t first_word = start_index * qf->metadata->bits_per_slot / 64;
@@ -736,13 +783,13 @@ static inline void shift_remainders(QF *qf, const uint64_t start_index, const
         assert(start_index <= empty_index && empty_index < qf->metadata->xnslots);
         assert(first_word <= last_word);
 	while (last_word != first_word) {
-		*REMAINDER_WORD(qf, last_word) = shift_into_b(*REMAINDER_WORD(qf, last_word-1),
-																									*REMAINDER_WORD(qf, last_word),
+		*REMAINDER_WORD(qf, lr, last_word) = shift_into_b(*REMAINDER_WORD(qf, lr, last_word-1),
+																									*REMAINDER_WORD(qf, lr, last_word),
 																									0, bend, qf->metadata->bits_per_slot);
 		last_word--;
 		bend = 64;
 	}
-	*REMAINDER_WORD(qf, last_word) = shift_into_b(0, *REMAINDER_WORD(qf, last_word),
+	*REMAINDER_WORD(qf, lr, last_word) = shift_into_b(0, *REMAINDER_WORD(qf, lr, last_word),
 																								bstart, bend, qf->metadata->bits_per_slot);
 }
 
@@ -752,7 +799,7 @@ static inline void qf_dump_block(const QF *qf, uint64_t i)
 {
 	uint64_t j;
 
-	printf("%-192d", get_block(qf, i)->offset);
+	printf("%-192d", get_block(qf, i, NULL)->offset);
 	printf("\n");
 
 	for (j = 0; j < SLOTS_PER_BLOCK; j++)
@@ -760,22 +807,22 @@ static inline void qf_dump_block(const QF *qf, uint64_t i)
 	printf("\n");
 
 	for (j = 0; j < SLOTS_PER_BLOCK; j++)
-		printf(" %d ", (get_block(qf, i)->occupieds[j/64] & (1ULL << (j%64))) ? 1 : 0);
+		printf(" %d ", (get_block(qf, i, NULL)->occupieds[j/64] & (1ULL << (j%64))) ? 1 : 0);
 	printf("\n");
 
 	for (j = 0; j < SLOTS_PER_BLOCK; j++)
-		printf(" %d ", (get_block(qf, i)->runends[j/64] & (1ULL << (j%64))) ? 1 : 0);
+		printf(" %d ", (get_block(qf, i, NULL)->runends[j/64] & (1ULL << (j%64))) ? 1 : 0);
 	printf("\n");
 
 #if BITS_PER_SLOT == 8 || BITS_PER_SLOT == 16 || BITS_PER_SLOT == 32
 	for (j = 0; j < SLOTS_PER_BLOCK; j++)
-		printf("%02x ", get_block(qf, i)->slots[j]);
+		printf("%02x ", get_block(qf, i, NULL)->slots[j]);
 #elif BITS_PER_SLOT == 64
 	for (j = 0; j < SLOTS_PER_BLOCK; j++)
-		printf("%02lx ", get_block(qf, i)->slots[j]);
+		printf("%02lx ", get_block(qf, i, NULL)->slots[j]);
 #else
 	for (j = 0; j < SLOTS_PER_BLOCK * qf->metadata->bits_per_slot / 8; j++)
-		printf("%02x ", get_block(qf, i)->slots[j]);
+		printf("%02x ", get_block(qf, i, NULL)->slots[j]);
 #endif
 
 	printf("\n");
@@ -799,27 +846,33 @@ void qf_dump(const QF *qf)
 }
 
 static inline void find_next_n_empty_slots(QF *qf, uint64_t from, uint64_t n,
-																					 uint64_t *indices)
+																					 uint64_t *indices, qf_lockrange *lr)
 {
 	while (n) {
-		indices[--n] = find_first_empty_slot(qf, from);
+		indices[--n] = find_first_empty_slot(qf, from, lr);
+		/* No usable empty slot: stop early so empties[0] stays past xnslots. */
+		if (indices[n] >= qf->metadata->xnslots || (lr && !lr->ok)) {
+			if (n)
+				indices[0] = qf->metadata->xnslots;
+			return;
+		}
 		from = indices[n] + 1;
 	}
 }
 
 static inline void shift_slots(QF *qf, int64_t first, uint64_t last, uint64_t
-															 distance)
+															 distance, qf_lockrange *lr)
 {
 	int64_t i;
 	if (distance == 1)
-		shift_remainders(qf, first, last+1);
+		shift_remainders(qf, first, last+1, lr);
 	else
 		for (i = last; i >= first; i--)
-			set_slot(qf, i + distance, get_slot(qf, i));
+			set_slot(qf, i + distance, get_slot(qf, i, lr), lr);
 }
 
 static inline void shift_runends(QF *qf, int64_t first, uint64_t last,
-																 uint64_t distance)
+																 uint64_t distance, qf_lockrange *lr)
 {
 	assert(last < qf->metadata->xnslots && distance < 64);
 	uint64_t first_word = first / 64;
@@ -828,21 +881,19 @@ static inline void shift_runends(QF *qf, int64_t first, uint64_t last,
 	uint64_t bend = (last + distance + 1) % 64;
 
 	if (last_word != first_word) {
-		METADATA_WORD(qf, runends, 64*last_word) = shift_into_b(METADATA_WORD(qf, runends, 64*(last_word-1)), 
-																														METADATA_WORD(qf, runends, 64*last_word),
+		METADATA_WORD(qf, lr, runends, 64*last_word) = shift_into_b(METADATA_WORD(qf, lr, runends, 64*(last_word-1)), 
+																														METADATA_WORD(qf, lr, runends, 64*last_word),
 																														0, bend, distance);
 		bend = 64;
 		last_word--;
 		while (last_word != first_word) {
-			METADATA_WORD(qf, runends, 64*last_word) = shift_into_b(METADATA_WORD(qf, runends, 64*(last_word-1)), 
-																															METADATA_WORD(qf, runends, 64*last_word),
+			METADATA_WORD(qf, lr, runends, 64*last_word) = shift_into_b(METADATA_WORD(qf, lr, runends, 64*(last_word-1)), 
+																															METADATA_WORD(qf, lr, runends, 64*last_word),
 																															0, bend, distance);
 			last_word--;
 		}
 	}
-	METADATA_WORD(qf, runends, 64*last_word) = shift_into_b(0, METADATA_WORD(qf,
-																																					 runends,
-																																					 64*last_word),
+	METADATA_WORD(qf, lr, runends, 64*last_word) = shift_into_b(0, METADATA_WORD(qf, lr, runends, 64*last_word),
 																													bstart, bend, distance);
 
 }
@@ -853,7 +904,7 @@ static inline bool insert_replace_slots_and_shift_remainders_and_runends_and_off
 																																										 uint64_t		 overwrite_index,
 																																										 const uint64_t	*remainders, 
 																																										 uint64_t		 total_remainders,
-																																										 uint64_t		 noverwrites)
+																																										 uint64_t		 noverwrites, qf_lockrange *lr)
 {
 	uint64_t empties[67];
 	uint64_t i, j;
@@ -862,25 +913,27 @@ static inline bool insert_replace_slots_and_shift_remainders_and_runends_and_off
 
 	if (ninserts > 0) {
 		/* First, shift things to create n empty spaces where we need them. */
-		find_next_n_empty_slots(qf, insert_index, ninserts, empties);
+		find_next_n_empty_slots(qf, insert_index, ninserts, empties, lr);
 		/* empties[0] is the largest index; if it is past the end, the filter
 		   is full.  Nothing has been modified yet, so just report failure. */
-		if (empties[0] >= qf->metadata->xnslots)
+		if (empties[0] >= qf->metadata->xnslots || (lr && !lr->ok))
+			return false;
+		if (!lr_ensure_write_span(lr, qf, empties[0]))
 			return false;
 
 		for (i = 0; i < ninserts - 1; i++)
-			shift_slots(qf, empties[i+1] + 1, empties[i] - 1, i + 1);
+			shift_slots(qf, empties[i+1] + 1, empties[i] - 1, i + 1, lr);
 		if (ninserts > 0)
-			shift_slots(qf, insert_index, empties[ninserts - 1] - 1, ninserts);
+			shift_slots(qf, insert_index, empties[ninserts - 1] - 1, ninserts, lr);
 
 		for (i = 0; i < ninserts - 1; i++)
-			shift_runends(qf, empties[i+1] + 1, empties[i] - 1, i + 1);
+			shift_runends(qf, empties[i+1] + 1, empties[i] - 1, i + 1, lr);
 		if (ninserts > 0)
-			shift_runends(qf, insert_index, empties[ninserts - 1] - 1, ninserts);
+			shift_runends(qf, insert_index, empties[ninserts - 1] - 1, ninserts, lr);
 
 
 		for (i = noverwrites; i < total_remainders - 1; i++)
-			METADATA_WORD(qf, runends, overwrite_index + i) &= ~(1ULL <<
+			METADATA_WORD(qf, lr, runends, overwrite_index + i) &= ~(1ULL <<
 																													 (((overwrite_index
 																															+ i) %
 																														 SLOTS_PER_BLOCK)
@@ -889,20 +942,20 @@ static inline bool insert_replace_slots_and_shift_remainders_and_runends_and_off
 		switch (operation) {
 			case 0: /* insert into empty bucket */
 				assert (noverwrites == 0);
-				METADATA_WORD(qf, runends, overwrite_index + total_remainders - 1) |=
+				METADATA_WORD(qf, lr, runends, overwrite_index + total_remainders - 1) |=
 					1ULL << (((overwrite_index + total_remainders - 1) %
 										SLOTS_PER_BLOCK) % 64);
 				break;
 			case 1: /* append to bucket */
-				METADATA_WORD(qf, runends, overwrite_index + noverwrites - 1)      &=
+				METADATA_WORD(qf, lr, runends, overwrite_index + noverwrites - 1)      &=
 					~(1ULL << (((overwrite_index + noverwrites - 1) % SLOTS_PER_BLOCK) %
 										 64));
-				METADATA_WORD(qf, runends, overwrite_index + total_remainders - 1) |=
+				METADATA_WORD(qf, lr, runends, overwrite_index + total_remainders - 1) |=
 					1ULL << (((overwrite_index + total_remainders - 1) %
 										SLOTS_PER_BLOCK) % 64);
 				break;
 			case 2: /* insert into bucket */
-				METADATA_WORD(qf, runends, overwrite_index + total_remainders - 1) &=
+				METADATA_WORD(qf, lr, runends, overwrite_index + total_remainders - 1) &=
 					~(1ULL << (((overwrite_index + total_remainders - 1) %
 											SLOTS_PER_BLOCK) % 64));
 				break;
@@ -914,17 +967,17 @@ static inline bool insert_replace_slots_and_shift_remainders_and_runends_and_off
 		if (ninserts > 0) {
 			for (i = bucket_index / SLOTS_PER_BLOCK + 1; i <= empties[ninserts -
 					 1]/SLOTS_PER_BLOCK; i++) {
-				block_offset_add(qf, i, ninserts);
+				block_offset_add(qf, i, ninserts, lr);
 			}
 			for (j = 0; j < ninserts -1 ; j++)
 				for (i = empties[ninserts - j - 1] / SLOTS_PER_BLOCK + 1; i <=
 						 empties[ninserts - j - 2]/SLOTS_PER_BLOCK; i++) {
-					block_offset_add(qf, i, ninserts - j - 1);
+					block_offset_add(qf, i, ninserts - j - 1, lr);
 				}
 		}
 	}
 	for (i = 0; i < total_remainders; i++)
-		set_slot(qf, overwrite_index + i, remainders[i]);
+		set_slot(qf, overwrite_index + i, remainders[i], lr);
 
 	modify_metadata(qf, &qf->metadata->noccupied_slots, ninserts);
 	return true;
@@ -936,15 +989,15 @@ static inline void remove_replace_slots_and_shift_remainders_and_runends_and_off
                                                                                      uint64_t		 overwrite_index,
                                                                                      const uint64_t	*remainders, 
                                                                                      uint64_t		 total_remainders,
-                                                                                     uint64_t		 nremovals)
+                                                                                     uint64_t		 nremovals, qf_lockrange *lr)
 {
 	uint64_t i;
 
 	for (i = 0; i < total_remainders; i++)
-		set_slot(qf, overwrite_index + i, remainders[i]);
-	if (is_runend(qf, overwrite_index + total_remainders - 1) != 
-			is_runend(qf, overwrite_index + total_remainders + nremovals - 1))
-		METADATA_WORD(qf, runends, overwrite_index + total_remainders - 1) ^= 1ULL
+		set_slot(qf, overwrite_index + i, remainders[i], lr);
+	if (is_runend(qf, overwrite_index + total_remainders - 1, lr) != 
+			is_runend(qf, overwrite_index + total_remainders + nremovals - 1, lr))
+		METADATA_WORD(qf, lr, runends, overwrite_index + total_remainders - 1) ^= 1ULL
 			<< ((overwrite_index + total_remainders - 1) % 64);
 
 	uint64_t current_bucket = bucket_index;
@@ -954,24 +1007,24 @@ static inline void remove_replace_slots_and_shift_remainders_and_runends_and_off
 	/* FIXME: update block offsets */
 
 	while (current_distance > 0) {
-		if (is_runend(qf, current_slot + current_distance - 1))
+		if (is_runend(qf, current_slot + current_distance - 1, lr))
 			do {
 				current_bucket++;
 			} while (current_bucket < current_slot + current_distance &&
-							 !is_occupied(qf, current_bucket));
+							 !is_occupied(qf, current_bucket, lr));
 
 		if (current_bucket <= current_slot) {
-			set_slot(qf, current_slot, get_slot(qf, current_slot + current_distance));
-			if (is_runend(qf, current_slot) != 
-					is_runend(qf, current_slot + current_distance))
-				METADATA_WORD(qf, runends, current_slot) ^= 1ULL << (current_slot % 64);
+			set_slot(qf, current_slot, get_slot(qf, current_slot + current_distance, lr), lr);
+			if (is_runend(qf, current_slot, lr) != 
+					is_runend(qf, current_slot + current_distance, lr))
+				METADATA_WORD(qf, lr, runends, current_slot) ^= 1ULL << (current_slot % 64);
 			current_slot++;
 
 		} else if (current_bucket <= current_slot + current_distance) {
 			uint64_t i;
 			for (i = current_slot; i < current_bucket; i++) {
-				set_slot(qf, i, 0);
-				METADATA_WORD(qf, runends, current_slot) &= ~(1ULL << (current_slot % 64));
+				set_slot(qf, i, 0, lr);
+				METADATA_WORD(qf, lr, runends, current_slot) &= ~(1ULL << (current_slot % 64));
 			}
 
 			current_distance = current_slot + current_distance - current_bucket;
@@ -1060,8 +1113,7 @@ static inline uint64_t *encode_counter(QF *qf, uint64_t remainder, uint64_t
 
 /* Returns the length of the encoding. 
 REQUIRES: index points to first slot of a counter. */
-static inline uint64_t decode_counter(const QF *qf, uint64_t index, uint64_t
-																			*remainder, uint64_t *count)
+static inline uint64_t decode_counter(const QF *qf, uint64_t index, uint64_t *remainder, uint64_t *count, qf_lockrange *lr)
 {
 	uint64_t base;
 	uint64_t rem;
@@ -1069,16 +1121,16 @@ static inline uint64_t decode_counter(const QF *qf, uint64_t index, uint64_t
 	uint64_t digit;
 	uint64_t end;
 
-	*remainder = rem = get_slot(qf, index);
+	*remainder = rem = get_slot(qf, index, lr);
 
-	if (is_runend(qf, index)) { /* Entire run is "0" */
+	if (is_runend(qf, index, lr)) { /* Entire run is "0" */
 		*count = 1; 
 		return index;
 	}
 
-	digit = get_slot(qf, index + 1);
+	digit = get_slot(qf, index + 1, lr);
 
-	if (is_runend(qf, index + 1)) {
+	if (is_runend(qf, index + 1, lr)) {
 		*count = digit == rem ? 2 : 1;
 		return index + (digit == rem ? 1 : 0);
 	}
@@ -1088,13 +1140,13 @@ static inline uint64_t decode_counter(const QF *qf, uint64_t index, uint64_t
 		return index + (digit == rem ? 1 : 0);
 	}
 
-	if (rem > 0 && digit == 0 && get_slot(qf, index + 2) == rem) {
+	if (rem > 0 && digit == 0 && get_slot(qf, index + 2, lr) == rem) {
 		*count = 3;
 		return index + 2;
 	}
 
 	if (rem == 0 && digit == 0) {
-		if (get_slot(qf, index + 2) == 0) {
+		if (get_slot(qf, index + 2, lr) == 0) {
 			*count = 3;
 			return index + 2;
 		} else {
@@ -1107,7 +1159,7 @@ static inline uint64_t decode_counter(const QF *qf, uint64_t index, uint64_t
 	base = (1ULL << qf->metadata->bits_per_slot) - (rem ? 2 : 1);
 
 	end = index + 1;
-	while (digit != rem && !is_runend(qf, end)) {
+	while (digit != rem && !is_runend(qf, end, lr)) {
 		if (digit > rem)
 			digit--;
 		if (digit && rem)
@@ -1115,7 +1167,7 @@ static inline uint64_t decode_counter(const QF *qf, uint64_t index, uint64_t
 		cnt = cnt * base + digit;
 
 		end++;
-		digit = get_slot(qf, end);
+		digit = get_slot(qf, end, lr);
 	}
 
 	if (rem) {
@@ -1123,7 +1175,7 @@ static inline uint64_t decode_counter(const QF *qf, uint64_t index, uint64_t
 		return end;
 	}
 
-	if (is_runend(qf, end) || get_slot(qf, end + 1) != 0) {
+	if (is_runend(qf, end, lr) || get_slot(qf, end + 1, lr) != 0) {
 		*count = 1;
 		return index;
 	}
@@ -1135,12 +1187,12 @@ static inline uint64_t decode_counter(const QF *qf, uint64_t index, uint64_t
 /* return the next slot which corresponds to a 
  * different element 
  * */
-static inline uint64_t next_slot(QF *qf, uint64_t current) 
+static inline uint64_t next_slot(QF *qf, uint64_t current, qf_lockrange *lr) 
 {
-	uint64_t rem = get_slot(qf, current);
+	uint64_t rem = get_slot(qf, current, lr);
 	current++;
 
-	while (get_slot(qf, current) == rem && current <= qf->metadata->nslots) {
+	while (get_slot(qf, current, lr) == rem && current <= qf->metadata->nslots) {
 		current++;
 	}
 	return current;
@@ -1148,30 +1200,34 @@ static inline uint64_t next_slot(QF *qf, uint64_t current)
 
 /* Insert one copy of `hash`.  Takes no locks: the caller either holds a
    lock range from lr_acquire() on this hash's bucket or runs unlocked. */
-static inline bool insert1_nolock(QF *qf, uint64_t hash)
+static inline bool insert1_nolock(QF *qf, uint64_t hash, qf_lockrange *lr)
 {
 	uint64_t hash_remainder           = hash & BITMASK(qf->metadata->bits_per_slot);
 	uint64_t hash_bucket_index        = hash >> qf->metadata->bits_per_slot;
 	uint64_t hash_bucket_block_offset = hash_bucket_index % SLOTS_PER_BLOCK;
 
-	if (is_empty(qf, hash_bucket_index) /* might_be_empty(qf, hash_bucket_index) && runend_index == hash_bucket_index */) {
-		METADATA_WORD(qf, runends, hash_bucket_index) |= 1ULL <<
+	if (is_empty(qf, hash_bucket_index, lr) /* might_be_empty(qf, hash_bucket_index, lr) && runend_index == hash_bucket_index */) {
+		if (!lr_ensure_write_span(lr, qf, hash_bucket_index))
+			return false;
+		METADATA_WORD(qf, lr, runends, hash_bucket_index) |= 1ULL <<
 			(hash_bucket_block_offset % 64);
-		set_slot(qf, hash_bucket_index, hash_remainder);
-		METADATA_WORD(qf, occupieds, hash_bucket_index) |= 1ULL <<
+		set_slot(qf, hash_bucket_index, hash_remainder, lr);
+		METADATA_WORD(qf, lr, occupieds, hash_bucket_index) |= 1ULL <<
 			(hash_bucket_block_offset % 64);
 
 		modify_metadata(qf, &qf->metadata->ndistinct_elts, 1);
 		modify_metadata(qf, &qf->metadata->noccupied_slots, 1);
 		modify_metadata(qf, &qf->metadata->nelts, 1);
 	} else {
-		uint64_t runend_index              = run_end(qf, hash_bucket_index);
+		uint64_t runend_index              = run_end(qf, hash_bucket_index, lr);
 		/* Any insertion below shifts into the first empty slot after the
 		   run.  Look for it before modifying anything (extended counters
 		   are incremented in place further down), so a full filter is
 		   reported instead of writing past the end of the table. */
-		uint64_t empty_slot_index = find_first_empty_slot(qf, runend_index+1);
-		if (empty_slot_index >= qf->metadata->xnslots)
+		uint64_t empty_slot_index = find_first_empty_slot(qf, runend_index+1, lr);
+		if (empty_slot_index >= qf->metadata->xnslots || (lr && !lr->ok))
+			return false;
+		if (!lr_ensure_write_span(lr, qf, empty_slot_index))
 			return false;
 		int operation = 0; /* Insert into empty bucket */
 		uint64_t insert_index = runend_index + 1;
@@ -1181,23 +1237,23 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 
 		uint64_t runstart_index = hash_bucket_index == 0 ? 0 : run_end(qf,
 																																	 hash_bucket_index
-																																	 - 1) + 1;
+																																	 - 1, lr) + 1;
 
-		if (is_occupied(qf, hash_bucket_index)) {
+		if (is_occupied(qf, hash_bucket_index, lr)) {
 
 			/* Find the counter for this remainder if it exists. */
-			uint64_t current_remainder = get_slot(qf, runstart_index);
+			uint64_t current_remainder = get_slot(qf, runstart_index, lr);
 			uint64_t zero_terminator = runstart_index;
 
 			/* The counter for 0 is special. */
 			if (current_remainder == 0) {
 				uint64_t t = runstart_index + 1;
-				while (t < runend_index && get_slot(qf, t) != 0)
+				while (t < runend_index && get_slot(qf, t, lr) != 0)
 					t++;
-				if (t < runend_index && get_slot(qf, t+1) == 0)
+				if (t < runend_index && get_slot(qf, t+1, lr) == 0)
 					zero_terminator = t+1; /* Three or more 0s */
 				else if (runstart_index < runend_index && get_slot(qf, runstart_index
-																													 + 1) == 0)
+																													 + 1, lr) == 0)
 					zero_terminator = runstart_index + 1; /* Exactly two 0s */
 				/* Otherwise, exactly one 0 (i.e. zero_terminator == runstart_index) */
 
@@ -1205,7 +1261,7 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 					 can handle that */
 				if (hash_remainder != 0) {
 					runstart_index = zero_terminator + 1;
-					current_remainder = get_slot(qf, runstart_index);
+					current_remainder = get_slot(qf, runstart_index, lr);
 				}
 			}
 
@@ -1214,10 +1270,10 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 						 runend_index) {
 				/* If this remainder has an extended counter, skip over it. */
 				if (runstart_index < runend_index && 
-						get_slot(qf, runstart_index + 1) < current_remainder) {
+						get_slot(qf, runstart_index + 1, lr) < current_remainder) {
 					runstart_index = runstart_index + 2;
 					while (runstart_index < runend_index &&
-								 get_slot(qf, runstart_index) != current_remainder)
+								 get_slot(qf, runstart_index, lr) != current_remainder)
 						runstart_index++;
 					runstart_index++;
 
@@ -1229,7 +1285,7 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 				/* This may read past the end of the run, but the while loop
 					 condition will prevent us from using the invalid result in
 					 that case. */
-				current_remainder = get_slot(qf, runstart_index);
+				current_remainder = get_slot(qf, runstart_index, lr);
 			}
 
 			/* If this is the first time we've inserted the new remainder,
@@ -1253,7 +1309,7 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 
 				/* If there's exactly one instance of this remainder. */
 			} else if (runstart_index == runend_index || 
-								 (hash_remainder > 0 && get_slot(qf, runstart_index + 1) >
+								 (hash_remainder > 0 && get_slot(qf, runstart_index + 1, lr) >
 									hash_remainder) ||
 								 (hash_remainder == 0 && zero_terminator == runstart_index)) {
 				operation = 2; /* Insert */
@@ -1261,7 +1317,7 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 				new_value = hash_remainder;
 
 				/* If there are exactly two instances of this remainder. */
-			} else if ((hash_remainder > 0 && get_slot(qf, runstart_index + 1) ==
+			} else if ((hash_remainder > 0 && get_slot(qf, runstart_index + 1, lr) ==
 									hash_remainder) ||
 								 (hash_remainder == 0 && zero_terminator == runstart_index + 1)) {
 				operation = 2; /* Insert */
@@ -1279,14 +1335,14 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 
 				/* Move to the LSD of the counter. */
 				insert_index = runstart_index + 1;
-				while (get_slot(qf, insert_index+1) != hash_remainder)
+				while (get_slot(qf, insert_index+1, lr) != hash_remainder)
 					insert_index++;
 
 				/* Increment the counter. */
 				uint64_t digit, carry;
 				do {
 					carry = 0;
-					digit = get_slot(qf, insert_index);
+					digit = get_slot(qf, insert_index, lr);
 					// Convert a leading 0 (which is special) to a normal encoded digit
 					if (digit == 0) {
 						digit++;
@@ -1309,7 +1365,7 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 						carry = 1;
 					}
 
-					set_slot(qf, insert_index, digit);
+					set_slot(qf, insert_index, digit, lr);
 					insert_index--;
 				} while(insert_index > runstart_index && carry);
 
@@ -1335,30 +1391,30 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 
 		if (operation >= 0) {
 			assert(insert_index <= empty_slot_index);
-			shift_remainders(qf, insert_index, empty_slot_index);
+			shift_remainders(qf, insert_index, empty_slot_index, lr);
 
-			set_slot(qf, insert_index, new_value);
+			set_slot(qf, insert_index, new_value, lr);
 
-			shift_runends(qf, insert_index, empty_slot_index-1, 1);
+			shift_runends(qf, insert_index, empty_slot_index-1, 1, lr);
 			switch (operation) {
 				case 0:
-					METADATA_WORD(qf, runends, insert_index)   |= 1ULL << ((insert_index
+					METADATA_WORD(qf, lr, runends, insert_index)   |= 1ULL << ((insert_index
 																																	%
 																																	SLOTS_PER_BLOCK)
 																																 % 64);
 					break;
 				case 1:
-					METADATA_WORD(qf, runends, insert_index-1) &= ~(1ULL <<
+					METADATA_WORD(qf, lr, runends, insert_index-1) &= ~(1ULL <<
 																													(((insert_index-1) %
 																														SLOTS_PER_BLOCK) %
 																													 64));
-					METADATA_WORD(qf, runends, insert_index)   |= 1ULL << ((insert_index
+					METADATA_WORD(qf, lr, runends, insert_index)   |= 1ULL << ((insert_index
 																																	%
 																																	SLOTS_PER_BLOCK)
 																																 % 64);
 					break;
 				case 2:
-					METADATA_WORD(qf, runends, insert_index)   &= ~(1ULL <<
+					METADATA_WORD(qf, lr, runends, insert_index)   &= ~(1ULL <<
 																													((insert_index %
 																														SLOTS_PER_BLOCK) %
 																													 64));
@@ -1374,12 +1430,12 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 			uint64_t i;
 			for (i = hash_bucket_index / SLOTS_PER_BLOCK + 1; i <=
 					 empty_slot_index/SLOTS_PER_BLOCK; i++) {
-				block_offset_add(qf, i, 1);
+				block_offset_add(qf, i, 1, lr);
 			}
 			modify_metadata(qf, &qf->metadata->noccupied_slots, 1);
 		}
 		modify_metadata(qf, &qf->metadata->nelts, 1);
-		METADATA_WORD(qf, occupieds, hash_bucket_index) |= 1ULL <<
+		METADATA_WORD(qf, lr, occupieds, hash_bucket_index) |= 1ULL <<
 			(hash_bucket_block_offset % 64);
 	}
 
@@ -1389,31 +1445,37 @@ static inline bool insert1_nolock(QF *qf, uint64_t hash)
 static inline bool insert1(QF *qf, uint64_t hash, bool lock, bool spin)
 {
 	qf_lockrange lr;
-	if (lock && !lr_acquire(qf, &lr, hash >> qf->metadata->bits_per_slot, spin))
-		return false;
-	bool ok = insert1_nolock(qf, hash);
+	qf_lockrange *lrp = NULL;
+	if (lock) {
+		if (!lr_acquire(qf, &lr, hash >> qf->metadata->bits_per_slot, spin))
+			return false;
+		lrp = &lr;
+	}
+	bool ok = insert1_nolock(qf, hash, lrp);
 	if (lock)
 		lr_release(qf, &lr);
 	return ok;
 }
 
-/* Insert `count` copies of `hash`.  Locking as for insert1_nolock(). */
-static inline bool insert_nolock(QF *qf, uint64_t hash, uint64_t count)
+/* Insert `count` copies of `hash`.  Locking as for insert1_nolock(lr). */
+static inline bool insert_nolock(QF *qf, uint64_t hash, uint64_t count, qf_lockrange *lr)
 {
 	uint64_t hash_remainder           = hash & BITMASK(qf->metadata->bits_per_slot);
 	uint64_t hash_bucket_index        = hash >> qf->metadata->bits_per_slot;
 	uint64_t hash_bucket_block_offset = hash_bucket_index % SLOTS_PER_BLOCK;
 	bool ok = true;
 
-	uint64_t runend_index             = run_end(qf, hash_bucket_index);
+	uint64_t runend_index             = run_end(qf, hash_bucket_index, lr);
 
 	/* Empty slot */
-	if (might_be_empty(qf, hash_bucket_index) && runend_index ==
+	if (might_be_empty(qf, hash_bucket_index, lr) && runend_index ==
 			hash_bucket_index) {
-		METADATA_WORD(qf, runends, hash_bucket_index) |= 1ULL <<
+		if (!lr_ensure_write_span(lr, qf, hash_bucket_index))
+			return false;
+		METADATA_WORD(qf, lr, runends, hash_bucket_index) |= 1ULL <<
 			(hash_bucket_block_offset % 64);
-		set_slot(qf, hash_bucket_index, hash_remainder);
-		METADATA_WORD(qf, occupieds, hash_bucket_index) |= 1ULL <<
+		set_slot(qf, hash_bucket_index, hash_remainder, lr);
+		METADATA_WORD(qf, lr, occupieds, hash_bucket_index) |= 1ULL <<
 			(hash_bucket_block_offset % 64);
 		
 		modify_metadata(qf, &qf->metadata->ndistinct_elts, 1);
@@ -1423,14 +1485,14 @@ static inline bool insert_nolock(QF *qf, uint64_t hash, uint64_t count)
 		/* Same lock range: the old code released the locks here and then
 		   released them again below. */
 		if (count > 1)
-			ok = insert_nolock(qf, hash, count - 1);
+			ok = insert_nolock(qf, hash, count - 1, lr);
 	} else { /* Non-empty slot */
 		uint64_t new_values[67];
 		int64_t runstart_index = hash_bucket_index == 0 ? 0 : run_end(qf,
                                                                       hash_bucket_index
-                                                                      - 1) + 1;
+                                                                      - 1, lr) + 1;
 
-		if (!is_occupied(qf, hash_bucket_index)) { /* Empty bucket, but its slot is occupied. */
+		if (!is_occupied(qf, hash_bucket_index, lr)) { /* Empty bucket, but its slot is occupied. */
 			uint64_t *p = encode_counter(qf, hash_remainder, count, &new_values[67]);
 			ok = insert_replace_slots_and_shift_remainders_and_runends_and_offsets(qf, 
                                                                               0, 
@@ -1438,7 +1500,7 @@ static inline bool insert_nolock(QF *qf, uint64_t hash, uint64_t count)
                                                                               runstart_index, 
                                                                               p, 
                                                                               &new_values[67] - p, 
-                                                                              0);
+                                                                              0, lr);
 			if (ok) modify_metadata(qf, &qf->metadata->ndistinct_elts, 1);
 		} else { /* Non-empty bucket */
 
@@ -1446,11 +1508,11 @@ static inline bool insert_nolock(QF *qf, uint64_t hash, uint64_t count)
 
 			/* Find the counter for this remainder, if one exists. */
 			current_end = decode_counter(qf, runstart_index, &current_remainder,
-																	 &current_count);
-			while (current_remainder < hash_remainder && !is_runend(qf, current_end)) {
+																	 &current_count, lr);
+			while (current_remainder < hash_remainder && !is_runend(qf, current_end, lr)) {
 				runstart_index = current_end + 1;
 				current_end = decode_counter(qf, runstart_index, &current_remainder,
-																		 &current_count);	
+																		 &current_count, lr);	
 			}
 
 			/* If we reached the end of the run w/o finding a counter for this remainder,
@@ -1463,18 +1525,18 @@ static inline bool insert_nolock(QF *qf, uint64_t hash, uint64_t count)
 																																					current_end + 1, 
 																																					p, 
 																																					&new_values[67] - p, 
-																																					0);
+																																					0, lr);
 				if (ok) modify_metadata(qf, &qf->metadata->ndistinct_elts, 1);
 				/* Found a counter for this remainder.  Add in the new count. */
 			} else if (current_remainder == hash_remainder) {
 				uint64_t *p = encode_counter(qf, hash_remainder, current_count + count, &new_values[67]);
 				ok = insert_replace_slots_and_shift_remainders_and_runends_and_offsets(qf, 
-																																					is_runend(qf, current_end) ? 1 : 2, 
+																																					is_runend(qf, current_end, lr) ? 1 : 2, 
 																																					hash_bucket_index, 
 																																					runstart_index, 
 																																					p, 
 																																					&new_values[67] - p, 
-																																					current_end - runstart_index + 1);
+																																					current_end - runstart_index + 1, lr);
 				/* No counter for this remainder, but there are larger
 					 remainders, so we're not appending to the bucket. */
 			} else {
@@ -1485,12 +1547,12 @@ static inline bool insert_nolock(QF *qf, uint64_t hash, uint64_t count)
 																																					runstart_index, 
 																																					p, 
 																																					&new_values[67] - p, 
-																																					0);	
+																																					0, lr);	
 				if (ok) modify_metadata(qf, &qf->metadata->ndistinct_elts, 1);
 			}
 		}
 		if (ok) {
-			METADATA_WORD(qf, occupieds, hash_bucket_index) |= 1ULL << (hash_bucket_block_offset % 64);
+			METADATA_WORD(qf, lr, occupieds, hash_bucket_index) |= 1ULL << (hash_bucket_block_offset % 64);
 			modify_metadata(qf, &qf->metadata->nelts, count);
 		}
 	}
@@ -1502,9 +1564,13 @@ static inline bool insert(QF *qf, uint64_t hash, uint64_t count, bool lock,
                           bool spin)
 {
 	qf_lockrange lr;
-	if (lock && !lr_acquire(qf, &lr, hash >> qf->metadata->bits_per_slot, spin))
-		return false;
-	bool ok = insert_nolock(qf, hash, count);
+	qf_lockrange *lrp = NULL;
+	if (lock) {
+		if (!lr_acquire(qf, &lr, hash >> qf->metadata->bits_per_slot, spin))
+			return false;
+		lrp = &lr;
+	}
+	bool ok = insert_nolock(qf, hash, count, lrp);
 	if (lock)
 		lr_release(qf, &lr);
 	return ok;
@@ -1519,16 +1585,16 @@ static inline bool insert(QF *qf, uint64_t hash, uint64_t count, bool lock,
 /* 	uint64_t new_values[67]; */
 
 /* 	/\* Empty bucket *\/ */
-/* 	if (is_occupied(qf, hash_bucket_index)) */
+/* 	if (is_occupied(qf, hash_bucket_index, lr)) */
 /* 		return; */
 
-/* 	int64_t runstart_index = hash_bucket_index == 0 ? 0 : run_end(qf, hash_bucket_index - 1) + 1; */
+/* 	int64_t runstart_index = hash_bucket_index == 0 ? 0 : run_end(qf, hash_bucket_index - 1, lr) + 1; */
 
 /* 	/\* Find the counter for this remainder, if one exists. *\/ */
-/* 	current_end = decode_counter(qf, runstart_index, &current_remainder, &current_count); */
-/* 	while (current_remainder < hash_remainder && !is_runend(qf, current_end)) { */
+/* 	current_end = decode_counter(qf, runstart_index, &current_remainder, &current_count, lr); */
+/* 	while (current_remainder < hash_remainder && !is_runend(qf, current_end, lr)) { */
 /* 		runstart_index = current_end + 1; */
-/* 		current_end = decode_counter(qf, runstart_index, &current_remainder, &current_count);	 */
+/* 		current_end = decode_counter(qf, runstart_index, &current_remainder, &current_count, lr);	 */
 /* 	} */
 /* 	if (current_remainder != hash_remainder) */
 /* 		return; */
@@ -1753,20 +1819,54 @@ bool qf_insert(QF *qf, uint64_t key, uint64_t value, uint64_t count, bool
 		return insert(qf, key, count, lock, spin);
 }
 
+/* Count under an existing lock range (or unlocked if lr is NULL). */
+static uint64_t count_key_value_nolock(const QF *qf, uint64_t key,
+                                        uint64_t value, qf_lockrange *lr)
+{
+	(void)value;
+	uint64_t hash = key;
+	uint64_t hash_remainder   = hash & BITMASK(qf->metadata->bits_per_slot);
+	int64_t hash_bucket_index = hash >> qf->metadata->bits_per_slot;
+
+	if (!is_occupied(qf, hash_bucket_index, lr))
+		return 0;
+
+	int64_t runstart_index = hash_bucket_index == 0 ? 0 : run_end(qf,
+                                                                  hash_bucket_index-1, lr)
+                             + 1;
+	if (runstart_index < hash_bucket_index)
+		runstart_index = hash_bucket_index;
+
+	uint64_t current_remainder, current_count, current_end;
+	do {
+		current_end = decode_counter(qf, runstart_index, &current_remainder,
+																 &current_count, lr);
+		if (current_remainder == hash_remainder)
+			return current_count;
+		runstart_index = current_end + 1;
+	} while (!is_runend(qf, current_end, lr));
+
+	return 0;
+}
+
 bool qf_insert_capped(QF *qf, uint64_t key, uint64_t cap, bool lock, bool spin)
 {
 	qf_lockrange lr;
+	qf_lockrange *lrp = NULL;
 	bool res = true;
 
 	/* Same load limit as qf_insert(). */
 	if (qf->metadata->noccupied_slots >= qf->metadata->nslots - qf->metadata->nslots / 20)
 		return false;
-	if (lock && !lr_acquire(qf, &lr, key >> qf->metadata->bits_per_slot, spin))
-		return false;
+	if (lock) {
+		if (!lr_acquire(qf, &lr, key >> qf->metadata->bits_per_slot, spin))
+			return false;
+		lrp = &lr;
+	}
 	/* Count and insert under one lock range, so no other thread can slip
 	   an insert of the same key in between. */
-	if (qf_count_key_value(qf, key, 0, false) < cap)
-		res = insert1_nolock(qf, key);
+	if (count_key_value_nolock(qf, key, 0, lrp) < cap)
+		res = insert1_nolock(qf, key, lrp);
 	if (lock)
 		lr_release(qf, &lr);
 	return res;
@@ -1775,47 +1875,23 @@ bool qf_insert_capped(QF *qf, uint64_t key, uint64_t cap, bool lock, bool spin)
 uint64_t qf_count_key_value(const QF *qf, uint64_t key, uint64_t value,
                             bool lock)
 {
-	uint64_t hash = key;
-	uint64_t hash_remainder   = hash & BITMASK(qf->metadata->bits_per_slot);
-	int64_t hash_bucket_index = hash >> qf->metadata->bits_per_slot;
-    uint64_t res = 0;
 	qf_lockrange lr;
+	qf_lockrange *lrp = NULL;
+	int64_t hash_bucket_index = key >> qf->metadata->bits_per_slot;
 
 	/* The lock array is runtime state, not part of the filter's contents. */
-	if (lock && !lr_acquire((QF *)qf, &lr, hash_bucket_index, true))
-		return 0;
-    
-	if (!is_occupied(qf, hash_bucket_index)) {
-        res = 0;
-        goto end;
-    }
+	if (lock) {
+		if (!lr_acquire((QF *)qf, &lr, hash_bucket_index, true))
+			return 0;
+		lrp = &lr;
+	}
 
-	int64_t runstart_index = hash_bucket_index == 0 ? 0 : run_end(qf,
-                                                                  hash_bucket_index-1)
-                             + 1;
-	if (runstart_index < hash_bucket_index)
-		runstart_index = hash_bucket_index;
+	uint64_t res = count_key_value_nolock(qf, key, value, lrp);
 
-	/* printf("MC RUNSTART: %02lx RUNEND: %02lx\n", runstart_index, runend_index); */
-
-	uint64_t current_remainder, current_count, current_end;
-	do {
-		current_end = decode_counter(qf, runstart_index, &current_remainder,
-																 &current_count);
-		if (current_remainder == hash_remainder) {
-            res = current_count;
-            goto end;
-        }
-		runstart_index = current_end + 1;
-	} while (!is_runend(qf, current_end));
-
-    res = 0;
-
-end:
-    if (lock)
+	if (lock)
 		lr_release((QF *)qf, &lr);
 
-    return res;
+	return res;
 }
 
 /* initialize the iterator at the run corresponding
@@ -1824,13 +1900,13 @@ end:
 bool qf_iterator(QF *qf, QFi *qfi, uint64_t position)
 {
 	assert(position < qf->metadata->nslots);
-	if (!is_occupied(qf, position)) {
+	if (!is_occupied(qf, position, NULL)) {
 		uint64_t block_index = position;
-		uint64_t idx = bitselect(get_block(qf, block_index)->occupieds[0], 0);
+		uint64_t idx = bitselect(get_block(qf, block_index, NULL)->occupieds[0], 0);
 		if (idx == 64) {
 			while(idx == 64 && block_index < qf->metadata->nblocks) {
 				block_index++;
-				idx = bitselect(get_block(qf, block_index)->occupieds[0], 0);
+				idx = bitselect(get_block(qf, block_index, NULL)->occupieds[0], 0);
 			}
 		}
 		position = block_index * SLOTS_PER_BLOCK + idx;
@@ -1839,7 +1915,7 @@ bool qf_iterator(QF *qf, QFi *qfi, uint64_t position)
 	qfi->qf = qf;
 	qfi->num_clusters = 0;
 	qfi->run = position;
-	qfi->current = position == 0 ? 0 : run_end(qfi->qf, position-1) + 1;
+	qfi->current = position == 0 ? 0 : run_end(qfi->qf, position-1, NULL) + 1;
 	if (qfi->current < position)
 		qfi->current = position;
 
@@ -1859,7 +1935,7 @@ int qfi_get(QFi *qfi, uint64_t *key, uint64_t *value, uint64_t *count)
 	assert(qfi->current < qfi->qf->metadata->nslots);
 
 	uint64_t current_remainder, current_count;
-	decode_counter(qfi->qf, qfi->current, &current_remainder, &current_count);
+	decode_counter(qfi->qf, qfi->current, &current_remainder, &current_count, NULL);
 
 	*key = (qfi->run << qfi->qf->metadata->bits_per_slot) | current_remainder;
 	*value = 0;   // for now we are not using value
@@ -1881,9 +1957,9 @@ int qfi_next(QFi *qfi)
 		/* move to the end of the current counter*/
 		uint64_t current_remainder, current_count;
 		qfi->current = decode_counter(qfi->qf, qfi->current, &current_remainder,
-																	&current_count);
+																	&current_count, NULL);
 		
-		if (!is_runend(qfi->qf, qfi->current)) {
+		if (!is_runend(qfi->qf, qfi->current, NULL)) {
 			qfi->current++;
 #ifdef LOG_CLUSTER_LENGTH
 			qfi->cur_length++;
@@ -1898,16 +1974,15 @@ int qfi_next(QFi *qfi)
 			uint64_t old_current = qfi->current;
 #endif
 			uint64_t block_index = qfi->run / SLOTS_PER_BLOCK;
-			uint64_t rank = bitrank(get_block(qfi->qf, block_index)->occupieds[0],
+			uint64_t rank = bitrank(get_block(qfi->qf, block_index, NULL)->occupieds[0],
 															qfi->run % SLOTS_PER_BLOCK);
-			uint64_t next_run = bitselect(get_block(qfi->qf,
-																							block_index)->occupieds[0],
+			uint64_t next_run = bitselect(get_block(qfi->qf, block_index, NULL)->occupieds[0],
 																		rank);
 			if (next_run == 64) {
 				rank = 0;
 				while (next_run == 64 && block_index < qfi->qf->metadata->nblocks) {
 					block_index++;
-					next_run = bitselect(get_block(qfi->qf, block_index)->occupieds[0],
+					next_run = bitselect(get_block(qfi->qf, block_index, NULL)->occupieds[0],
 															 rank);
 				}
 			}
@@ -1940,7 +2015,7 @@ int qfi_next(QFi *qfi)
 
 inline int qfi_end(QFi *qfi)
 {
-	if (qfi->current >= qfi->qf->metadata->xnslots /*&& is_runend(qfi->qf, qfi->current)*/)
+	if (qfi->current >= qfi->qf->metadata->xnslots /*&& is_runend(qfi->qf, qfi->current, lr)*/)
 		return 1;
 	else
 		return 0;
