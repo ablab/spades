@@ -59,11 +59,19 @@ CorrectionStats CorrectReadFile(const KMerData &data,
                          const std::filesystem::path &fname,
                          std::ofstream *outf_good, std::ofstream *outf_bad);
 
+struct PairedReadExtras {
+  bool keep_comments = false;
+  std::filesystem::path aux;
+  std::ofstream *ofcora = nullptr;
+
+  bool has_aux() const { return !aux.empty(); }
+};
+
 /// correct reads in a given pair of files
 CorrectionStats CorrectPairedReadFiles(const KMerData &data,
-                            size_t &changedReads, size_t &changedNucleotides, size_t &uncorrectedNucleotides, size_t &totalNucleotides,
-                            const std::filesystem::path &fnamel, const std::string &fnamer,
-                            std::ofstream * ofbadl, std::ofstream * ofcorl, std::ofstream * ofbadr, std::ofstream * ofcorr, std::ofstream * ofunp);
+                            const std::filesystem::path &fnamel, const std::filesystem::path &fnamer,
+                            std::ofstream * ofbadl, std::ofstream * ofcorl, std::ofstream * ofbadr, std::ofstream * ofcorr, std::ofstream * ofunp,
+                            const PairedReadExtras &extras = {});
 /// correct all reads
 size_t CorrectAllReads();
 

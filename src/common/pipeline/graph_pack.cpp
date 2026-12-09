@@ -19,6 +19,7 @@
 #include "assembly_graph/graph_support/genomic_quality.hpp"
 #include "assembly_graph/handlers/edges_position_handler.hpp"
 #include "assembly_graph/paths/bidirectional_path_container.hpp"
+#include "barcode_index/barcode_index.hpp"
 #include "paired_info/paired_info.hpp"
 #include "sequence/genome_storage.hpp"
 #include "visualization/position_filler.hpp"
@@ -39,6 +40,7 @@ GraphPack::GraphPack(unsigned k, const std::filesystem::path &workdir, size_t li
     emplace<UnclusteredPairedInfoIndicesT<Graph>>(g, lib_count);
     emplace_with_key<PairedInfoIndicesT<Graph>>("clustered_indices", g, lib_count);
     emplace_with_key<PairedInfoIndicesT<Graph>>("scaffolding_indices", g, lib_count);
+    emplace<barcode_index::FrameBarcodeIndex<Graph>>(g, 0);
     emplace<LongReadContainer<Graph>>(g, lib_count);
     emplace<path_extend::TrustedPathsContainer>(lib_count);
     emplace<SSCoverageContainer>(g, lib_count);

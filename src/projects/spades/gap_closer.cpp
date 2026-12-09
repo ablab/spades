@@ -475,7 +475,7 @@ void GapClosingBase::execute(graph_pack::GraphPack &gp, const char *) {
 
     size_t cnt_pe = 0;
     for (const auto &lib: cfg::get().ds.reads.libraries()) {
-        if (lib.type() != io::LibraryType::PairedEnd)
+        if (!lib.is_paired_end())
             continue;
 
         cnt_pe += 1;
@@ -495,7 +495,7 @@ void GapClosingBase::execute(graph_pack::GraphPack &gp, const char *) {
 
     auto &dataset = cfg::get_writable().ds;
     for (size_t i = 0; i < dataset.reads.lib_count(); ++i) {
-        if (dataset.reads[i].type() != io::LibraryType::PairedEnd)
+        if (!dataset.reads[i].is_paired_end())
             continue;
 
         io::BinaryPairedStreams paired_streams = paired_binary_readers(dataset.reads[i], false,

@@ -198,7 +198,7 @@ public:
         return type_ == io::LibraryType::PairedEnd ||
                type_ == io::LibraryType::SingleReads ||
                type_ == io::LibraryType::HQMatePairs ||
-               type_ == io::LibraryType::Clouds10x;
+               is_read_cloud_lib();
     }
 
     bool is_bwa_alignable() const {
@@ -217,7 +217,20 @@ public:
         return type_ == io::LibraryType::PairedEnd ||
                type_ == io::LibraryType::MatePairs ||
                type_ == io::LibraryType::HQMatePairs ||
-               type_ == io::LibraryType::Clouds10x;
+               is_read_cloud_lib();
+    }
+
+    static bool is_read_cloud_lib(LibraryType type) {
+        return type == io::LibraryType::Clouds10x ||
+               type == io::LibraryType::TellSeqReads;
+    }
+
+    bool is_read_cloud_lib() const {
+        return is_read_cloud_lib(type_);
+    }
+
+    bool is_paired_end() const {
+        return type_ == io::LibraryType::PairedEnd || is_read_cloud_lib();
     }
 
     bool is_single() const {

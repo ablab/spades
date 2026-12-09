@@ -247,37 +247,27 @@ def read_cov_threshold(arg):
 
 
 def add_deprecated_input_data_args(pgroup_input_data):
+    paired_libids = ["pe", "mp", "hqmp", "gemcode", "tellseq"]
     for num in range(1, 10):
-        for sufix in ["-12", "-1", "-2", "-s"]:
-            pgroup_input_data.add_argument("--pe%d%s" % (num, sufix),
-                                           metavar="<filename>",
-                                           nargs=1,
-                                           help=argparse.SUPPRESS,
-                                           action=AddToDatasetAction)
-            pgroup_input_data.add_argument("--mp%d%s" % (num, sufix),
-                                           metavar="<filename>",
-                                           nargs=1,
-                                           help=argparse.SUPPRESS,
-                                           action=AddToDatasetAction)
-            pgroup_input_data.add_argument("--hqmp%d%s" % (num, sufix),
-                                           metavar="<filename>",
-                                           nargs=1,
-                                           help=argparse.SUPPRESS,
-                                           action=AddToDatasetAction)
+        for libid in paired_libids:
+            for sufix in ["-12", "-1", "-2", "-s"]:
+                pgroup_input_data.add_argument("--%s%d%s" % (libid, num, sufix),
+                                               metavar="<filename>",
+                                               nargs=1,
+                                               help=argparse.SUPPRESS,
+                                               action=AddToDatasetAction)
 
-        for orientation in ["-fr", "-rf", "-ff"]:
-            pgroup_input_data.add_argument("--pe%d%s" % (num, orientation),
-                                           nargs=0,
-                                           help=argparse.SUPPRESS,
-                                           action=AddToDatasetAction)
-            pgroup_input_data.add_argument("--mp%d%s" % (num, orientation),
-                                           nargs=0,
-                                           help=argparse.SUPPRESS,
-                                           action=AddToDatasetAction)
-            pgroup_input_data.add_argument("--hqmp%d%s" % (num, orientation),
-                                           nargs=0,
-                                           help=argparse.SUPPRESS,
-                                           action=AddToDatasetAction)
+            for orientation in ["-fr", "-rf", "-ff"]:
+                pgroup_input_data.add_argument("--%s%d%s" % (libid, num, orientation),
+                                               nargs=0,
+                                               help=argparse.SUPPRESS,
+                                               action=AddToDatasetAction)
+
+        pgroup_input_data.add_argument("--tellseq%d-a" % num,
+                                       metavar="<filename>",
+                                       nargs=1,
+                                       help=argparse.SUPPRESS,
+                                       action=AddToDatasetAction)
 
         pgroup_input_data.add_argument("--s%d" % num,
                                        metavar="<filename>",
@@ -420,6 +410,16 @@ def add_library_args(libid, name, suffixes, pgroup_input_data, help_hidden=False
                                        if not help_hidden else argparse.SUPPRESS,
                                        action=AddToDatasetAction)
 
+    if "a" in suffixes:
+        pgroup_input_data.add_argument("--%s-a" % libid,
+                                       metavar=("<#>", "<filename>"),
+                                       nargs=2,
+                                       help="file with barcode (index) reads for %s library number <#>, one\n"
+                                            "barcode read per read pair, in the same order.\n"
+                                            "Older deprecated syntax is -%s<#>-a <filename>" % (name, libid)
+                                       if not help_hidden else argparse.SUPPRESS,
+                                       action=AddToDatasetAction)
+
     if "or" in suffixes:
         pgroup_input_data.add_argument("--%s-or" % libid,
                                        metavar=("<#>", "<or>"),
@@ -470,6 +470,11 @@ def add_input_data_args(pgroup_input_data):
                                    action=AddToDatasetAction)
     add_library_args("mp", "mate-pair", ["12", "1", "2", "s", "or"], pgroup_input_data, help_hidden)
     add_library_args("hqmp", "high-quality mate-pair", ["12", "1", "2", "s", "or"], pgroup_input_data, help_hidden)
+    cloud_help_hidden = (mode == "rna")
+    add_library_args("gemcode", "10x Chromium linked-read (barcodes as BX:Z: tags in read headers)",
+                     ["12", "1", "2", "s", "or"], pgroup_input_data, cloud_help_hidden)
+    add_library_args("tellseq", "TELL-Seq linked-read",
+                     ["12", "1", "2", "s", "or", "a"], pgroup_input_data, cloud_help_hidden)
 
     pgroup_input_data.add_argument("--sanger",
                                    metavar="<filename>",
@@ -1245,14 +1250,14 @@ def postprocessing(args, dataset_data, spades_home, load_processed_dataset, rest
             #    support.error('you cannot specify more than one paired-end library in RNA-Seq mode!')
     if args.meta and not args.only_error_correction and not args.rnaviral:
         paired_end_libs = max(1, len(
-            file_operations.get_lib_ids_by_type(dataset_data, "paired-end")))
+            file_operations.get_lib_ids_by_type(dataset_data, ["paired-end"] + options_storage.READ_CLOUD_TYPES)))
         graph_libs = max(1, len(
             file_operations.get_lib_ids_by_type(dataset_data, "assembly-graph")))
         long_read_libs = max(1, len(
             file_operations.get_lib_ids_by_type(dataset_data, ["pacbio", "nanopore"])))
 
         if len(dataset_data) > paired_end_libs + graph_libs + long_read_libs:
-            support.error("you cannot specify any data types except a single paired-end library "
+            support.error("you cannot specify any data types except a single paired-end or linked-read library "
                           "(optionally accompanied by a single library of "
                           "PacBio reads or Nanopore reads) in metaSPAdes mode!",
                           exit_code=support.ErrorCode.InvalidParameter)

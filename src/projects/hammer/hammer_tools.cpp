@@ -21,6 +21,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 
 #include "config_struct_hammer.hpp"
 
@@ -146,7 +147,8 @@ CorrectionStats CorrectReadFile(const KMerData &data,
 CorrectionStats CorrectPairedReadFiles(const KMerData &data,
                             const std::filesystem::path &fnamel, const std::filesystem::path &fnamer,
                             ofstream * ofbadl, ofstream * ofcorl, ofstream * ofbadr, ofstream * ofcorr,
-                            ofstream * ofunp) {
+                            ofstream * ofunp,
+                            const PairedReadExtras &extras) {
   int qvoffset = cfg::get().input_qvoffset;
   int trim_quality = cfg::get().input_trim_quality;
 
@@ -154,21 +156,31 @@ CorrectionStats CorrectPairedReadFiles(const KMerData &data,
   size_t read_buffer_size = correct_nthreads * cfg::get().correct_readbuffer;
   std::vector<Read> l(read_buffer_size);
   std::vector<Read> r(read_buffer_size);
+  std::vector<Read> a(extras.has_aux() ? read_buffer_size : 0);
   std::vector<bool> left_res(read_buffer_size, false);
   std::vector<bool> right_res(read_buffer_size, false);
 
   unsigned buffer_no = 0;
 
-  ireadstream irsl(fnamel, qvoffset), irsr(fnamer, qvoffset);
+  ireadstream irsl(fnamel, qvoffset, extras.keep_comments), irsr(fnamer, qvoffset, extras.keep_comments);
   VERIFY(irsl.is_open()); VERIFY(irsr.is_open());
+  std::unique_ptr<ireadstream> irsa;
+  if (extras.has_aux()) {
+    irsa = std::make_unique<ireadstream>(extras.aux, qvoffset, true);
+    if (!irsa->is_open())
+      FATAL_FORMAT_ERROR("Cannot open aux read file " << extras.aux);
+  }
+  auto aux_eof = [&]() { return irsa && irsa->eof(); };
   CorrectionStats stats;
 
-  while (!irsl.eof() && !irsr.eof()) {
+  while (!irsl.eof() && !irsr.eof() && !aux_eof()) {
     size_t buf_size = 0;
-    for (; buf_size < read_buffer_size && !irsl.eof() && !irsr.eof(); ++buf_size) {
+    for (; buf_size < read_buffer_size && !irsl.eof() && !irsr.eof() && !aux_eof(); ++buf_size) {
       irsl >> l[buf_size]; irsr >> r[buf_size];
       l[buf_size].trimNsAndBadQuality(trim_quality);
       r[buf_size].trimNsAndBadQuality(trim_quality);
+      if (irsa)
+        *irsa >> a[buf_size];
     }
     INFO("Prepared batch " << buffer_no << " of " << buf_size << " reads.");
 
@@ -182,7 +194,10 @@ CorrectionStats CorrectPairedReadFiles(const KMerData &data,
       if (left_res[i] && right_res[i]) {
         l[i].print(*ofcorl, qvoffset);
         r[i].print(*ofcorr, qvoffset);
+        if (irsa)
+          a[i].print(*extras.ofcora, qvoffset);
       } else {
+        // Unpaired and "bad" reads lose their aux reads
         l[i].print(*(left_res[i] ? ofunp : ofbadl), qvoffset);
         r[i].print(*(right_res[i] ? ofunp : ofbadr), qvoffset);
       }
@@ -192,6 +207,8 @@ CorrectionStats CorrectPairedReadFiles(const KMerData &data,
   }
   if (!irsl.eof() || !irsr.eof())
       FATAL_FORMAT_ERROR("Pair of read files " << fnamel << " and " << fnamer << " contain unequal amount of reads");
+  if (irsa && !irsa->eof())
+      FATAL_FORMAT_ERROR("Aux read file " << extras.aux << " contains more reads than " << fnamel);
   return stats;
 }
 
@@ -234,6 +251,16 @@ size_t CorrectAllReads() {
     auto outlib = lib;
     outlib.clear();
 
+    const bool read_cloud = lib.is_read_cloud_lib();
+    if (lib.has_aux()) {
+      size_t naux = 0, npaired = 0;
+      for (auto it = lib.aux_begin(); it != lib.aux_end(); ++it) ++naux;
+      for (auto it = lib.paired_begin(); it != lib.paired_end(); ++it) ++npaired;
+      if (naux != npaired)
+        FATAL_FORMAT_ERROR("Library #" << ilib << " must have one aux read file per pair of read files");
+    }
+    auto aux_it = lib.aux_begin();
+
     size_t iread = 0;
     for (auto I = lib.paired_begin(), E = lib.paired_end(); I != E; ++I, ++iread) {
       INFO("Correcting pair of reads: " << I->first << " and " << I->second);
@@ -254,9 +281,20 @@ size_t CorrectAllReads() {
                            std::ios::out | std::ios::ate);
       std::ofstream ofunp (outcoru);
 
+      PairedReadExtras extras;
+      extras.keep_comments = read_cloud;
+      std::ofstream ofcora;
+      if (lib.has_aux()) {
+        extras.aux = *aux_it++;
+        std::filesystem::path outcora = getReadsFilename(cfg::get().output_dir, extras.aux, Globals::iteration_no, usuffix);
+        ofcora.open(outcora);
+        extras.ofcora = &ofcora;
+        outlib.push_back_aux(outcora);
+      }
+
       stats += CorrectPairedReadFiles(*Globals::kmer_data,
                              I->first, I->second,
-                             &ofbadl, &ofcorl, &ofbadr, &ofcorr, &ofunp);
+                             &ofbadl, &ofcorl, &ofbadr, &ofcorr, &ofunp, extras);
       outlib.push_back_paired(outcorl, outcorr);
       outlib.push_back_single(outcoru);
     }
