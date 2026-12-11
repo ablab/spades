@@ -95,8 +95,8 @@ inline char nucl_complement(char c) {
         case 'n':
             return 'n';
         default:
-            VERIFY_DEV(false);
-            return INVALID_NUCL;
+            // Treat IUPAC ambiguity codes and other non-ACGT like N.
+            return 'N';
     }
 }
 

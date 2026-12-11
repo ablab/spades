@@ -96,23 +96,23 @@ std::vector<path_extend::PathsWriterT> CreatePathsWriters(const std::string &fn_
                                                           std::optional<path_extend::GFAPathWriter> gfa_writer = std::nullopt) {
     using namespace path_extend;
     std::vector<path_extend::PathsWriterT> res;
-    res.push_back([&](const ScaffoldStorage& scaffold_storage) {
+    res.push_back([fn_base](const ScaffoldStorage& scaffold_storage) {
                       std::string fn = fn_base + ".fasta";
                       INFO("Outputting contigs to " << fn);
                       ContigWriter::WriteScaffolds(scaffold_storage, fn);
                   });
 
     if (fastg_writer) {
-        res.push_back([&](const ScaffoldStorage& scaffold_storage) {
+        res.push_back([fn_base, writer = *fastg_writer](const ScaffoldStorage& scaffold_storage) {
                           INFO("Outputting FastG paths to " << fn_base << ".paths");
-                          fastg_writer->WritePaths(scaffold_storage, fn_base + ".paths");
+                          writer.WritePaths(scaffold_storage, fn_base + ".paths");
                       });
     }
 
     if (gfa_writer) {
-        res.push_back([&](const ScaffoldStorage &storage) {
+        res.push_back([writer = *gfa_writer](const ScaffoldStorage &storage) mutable {
                           INFO("Populating GFA with scaffold paths");
-                          gfa_writer->WritePaths(storage);
+                          writer.WritePaths(storage);
                       });
     }
 

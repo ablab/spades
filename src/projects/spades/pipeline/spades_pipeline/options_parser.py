@@ -1066,7 +1066,7 @@ def add_to_cfg(cfg, bin_home, spades_home, args):
 
         if hmms == "":
             support.error("Custom HMM folder does not contain any HMMs. They should have .hmm or .hmm.gz extension.", log,
-                          exit_code=support.ErrorCode.FileNotFound)
+                          exit_code=support.ErrorCode.InputFileNotFound)
         cfg["common"].__dict__["set_of_hmms"] = hmms
 
     # dataset section
@@ -1105,7 +1105,7 @@ def add_to_cfg(cfg, bin_home, spades_home, args):
             cfg["assembly"].__dict__["read_buffer_size"] = args.read_buffer_size
         cfg["assembly"].__dict__["gfa11"] = args.gfa11
         # Default value depends on grid engine : local / non-local
-        cfg["assembly"].__dict__["frugal"] = args.frugal if args.frugal else args.grid_engine != "local"
+        cfg["assembly"].__dict__["frugal"] = args.frugal if args.frugal is not None else args.grid_engine != "local"
 
     # corrector can work only if contigs exist (not only error correction)
     if (not args.only_error_correction) and args.mismatch_corrector:
