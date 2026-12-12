@@ -195,7 +195,7 @@ def sys_call(cmd, logger_instance=None, cwd=None):
     proc = subprocess.Popen(cmd_list, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=cwd)
 
     output = ""
-    while not proc.poll():
+    while proc.poll() is None:
         line = process_readline(proc.stdout.readline())
         if line:
             if logger_instance:
@@ -240,7 +240,7 @@ def universal_sys_call(cmd, logger_instance, out_filename=None, err_filename=Non
     proc = subprocess.Popen(cmd_list, stdout=stdout, stderr=stderr, cwd=cwd)
 
     if logger_instance and (not out_filename or not err_filename):
-        while not proc.poll():
+        while proc.poll() is None:
             if not out_filename:
                 line = process_readline(proc.stdout.readline())
                 if line:

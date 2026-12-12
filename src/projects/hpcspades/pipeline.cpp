@@ -87,11 +87,12 @@ static void AddMetaplasmidStages(spades::StageManager &SPAdes) {
     size_t add = cfg::get().pd->additive_step;
     double multiplier = cfg::get().pd->relative_step;
     size_t max_cov = 600;
-    SPAdes.add<debruijn_graph::ContigOutput>(GetMetaplasmidOutput(0));
+    SPAdes.add<debruijn_graph::ContigOutput>(GetMetaplasmidOutput(0), "contig_output_plasmid_0");
     while (cov < max_cov) {
         SPAdes.add<debruijn_graph::ChromosomeRemoval>(cov);
-        SPAdes.add<debruijn_graph::RepeatResolution>();
-        SPAdes.add<debruijn_graph::ContigOutput>(GetMetaplasmidOutput(cov));
+        SPAdes.add<debruijn_graph::RepeatResolution>(false, "repeat_resolving_" + std::to_string(cov));
+        SPAdes.add<debruijn_graph::ContigOutput>(GetMetaplasmidOutput(cov),
+                                                "contig_output_plasmid_" + std::to_string(cov));
         cov = std::max(cov + add, size_t((double) cov*multiplier));
     }
 }
@@ -159,14 +160,14 @@ static void AddSimplificationStages(spades::StageManager &SPAdes) {
 
     if (cfg::get().gap_closer_enable &&
         cfg::get().gc.before_raw_simplify)
-        SPAdes.add<debruijn_graph::GapClosingMPI>("early_gapcloser");
+        SPAdes.add<debruijn_graph::GapClosingMPI>("early_gapcloser_before_raw");
 
     // Using two_step_rr is hacky here. Fix soon!
     SPAdes.add<debruijn_graph::RawSimplification>(two_step_rr);
 
     if (cfg::get().gap_closer_enable &&
         cfg::get().gc.before_simplify)
-        SPAdes.add<debruijn_graph::GapClosingMPI>("early_gapcloser");
+        SPAdes.add<debruijn_graph::GapClosingMPI>("early_gapcloser_before_simplify");
 
     if (two_step_rr)
         AddPreliminarySimplificationStages(SPAdes);
