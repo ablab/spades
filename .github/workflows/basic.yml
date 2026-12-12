@@ -274,25 +274,93 @@ jobs:
           fetch-depth: 1
 
       - name: '⚙️ Install dependencies'
-        run: >
-          brew install llvm libomp bzip2 openmpi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.arch }}" == "x86_64" ]]; then
+            # llvm/libomp/gcc/open-mpi have no Intel Sequoia bottles. gcc@13
+            # does. Pour intel-tap bottles when hashes match; --available
+            # skips drift instead of failing. Never brew install openmpi
+            # (pulls latest gcc → multi-hour source build) — build Open MPI
+            # from the upstream tarball instead.
+            brew tap adriank1410/intel
+            brew trust adriank1410/intel
+            brew trust --command adriank1410/intel/intel
+            # On GHA Intel runners only gmp reliably matches the intel registry;
+            # pkgconf/openssl@4/libevent/lz4/xz/zstd report "no compatible
+            # bottle" despite formulae.brew.sh hashes matching — use
+            # --available for those. hwloc has no intel bottle at all.
+            brew intel upgrade gmp --apply
+            brew intel upgrade pkgconf openssl@4 libevent lz4 xz zstd --available --apply
+            brew install gcc@13 bzip2 hwloc libevent pmix prrte
+            # Runner images ship a broken AvailabilityInternal.h in gcc's
+            # include-fixed; same workaround as release.yml.
+            rm -f /usr/local/Cellar/gcc@13/*/lib/gcc/13/gcc/x86_64-apple*/13/include-fixed/AvailabilityInternal.h
+
+            OMPI_ROOT="${{ runner.temp }}/openmpi"
+            OMPI_VER=5.0.11
+            curl -fsSL "https://download.open-mpi.org/release/open-mpi/v${OMPI_VER%.*}/openmpi-${OMPI_VER}.tar.bz2" \
+              | tar -xjf - -C "${{ runner.temp }}"
+            (
+              cd "${{ runner.temp }}/openmpi-${OMPI_VER}"
+              ./configure --prefix="${OMPI_ROOT}" \
+                CC=gcc-13 CXX=g++-13 \
+                --disable-mpi-fortran \
+                --with-hwloc="$(brew --prefix hwloc)" \
+                --with-libevent="$(brew --prefix libevent)" \
+                --with-pmix="$(brew --prefix pmix)" \
+                --with-prrte="$(brew --prefix prrte)"
+              make -j"$(sysctl -n hw.ncpu)"
+              make install
+            )
+            echo "OMPI_ROOT=${OMPI_ROOT}" >> "$GITHUB_ENV"
+            echo "${OMPI_ROOT}/bin" >> "$GITHUB_PATH"
+          else
+            brew install llvm libomp bzip2 openmpi
+          fi
 
       - name: '⚙️ Install ccache'
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           variant: sccache
+          # brew sccache pulls llvm+rust from source on Intel Sequoia.
+          install: binary
           key: sccache-${{env.BUILD_TYPE}}-${{ matrix.os }}
 
       - name: '⚙️ Configure CMake'
-        run: >
-          cmake
-          -B $BUILD_DIR
-          -S $SRC_DIR
-          -DSPADES_USE_NCBISDK=ON -DSPADES_ENABLE_PROJECTS=all
-          -DCMAKE_C_COMPILER=$(brew --prefix llvm)/bin/clang
-          -DCMAKE_CXX_COMPILER=$(brew --prefix llvm)/bin/clang++
-          -DCMAKE_EXE_LINKER_FLAGS=-L$(brew --prefix llvm)/lib/c++
-          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+        run: |
+          set -euo pipefail
+          cmake_args=(
+            -B "$BUILD_DIR"
+            -S "$SRC_DIR"
+            -DSPADES_USE_NCBISDK=ON
+            -DSPADES_ENABLE_PROJECTS=all
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          )
+          if [[ "${{ matrix.arch }}" == "x86_64" ]]; then
+            cmake_args+=(
+              -DCMAKE_C_COMPILER=gcc-13
+              -DCMAKE_CXX_COMPILER=g++-13
+              -DOpenMP_CXX_FLAGS:STRING=-fopenmp
+              -DOpenMP_CXX_LIB_NAMES:STRING=gomp
+              -DOpenMP_C_FLAGS:STRING=-fopenmp
+              -DOpenMP_C_LIB_NAMES:STRING=gomp
+              -DOpenMP_gomp_LIBRARY=libgomp.a
+              -DMPI_C_COMPILER="${OMPI_ROOT}/bin/mpicc"
+              -DMPI_CXX_COMPILER="${OMPI_ROOT}/bin/mpicxx"
+            )
+          else
+            cmake_args+=(
+              -DCMAKE_C_COMPILER="$(brew --prefix llvm)/bin/clang"
+              -DCMAKE_CXX_COMPILER="$(brew --prefix llvm)/bin/clang++"
+              -DCMAKE_EXE_LINKER_FLAGS="-L$(brew --prefix llvm)/lib/c++"
+            )
+          fi
+          cmake "${cmake_args[@]}"
 
       - name: '🚧 Build'
         run: >
@@ -332,8 +400,13 @@ jobs:
           rm -rf *
 
       - name: '⚙️ Install dependencies'
-        run: >
-          brew install llvm libomp bzip2
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.arch }}" == "x86_64" ]]; then
+            brew install bzip2
+          else
+            brew install llvm libomp bzip2
+          fi
 
       - name: '📦 Download package'
         uses: actions/download-artifact@v4
@@ -405,8 +478,13 @@ jobs:
           path: ${{env.BUILD_DIR}}
 
       - name: '⚙️ Install dependencies'
-        run: >
-          brew install llvm libomp bzip2
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.arch }}" == "x86_64" ]]; then
+            brew install bzip2
+          else
+            brew install llvm libomp bzip2
+          fi
 
       - name: '🔎 Include tests'
         working-directory: ${{github.workspace}}
