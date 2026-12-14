@@ -1,21 +1,8 @@
 name: SPAdes basic tests
 
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-      - main
-      - next
-    tags:
-      - '*'
-    paths-ignore:
-      - 'docs/**'
-      - 'mkdocs.yml'
-  pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - 'mkdocs.yml'
 
 env:
   BUILD_TYPE: Release
