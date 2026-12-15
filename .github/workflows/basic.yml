@@ -28,7 +28,7 @@ jobs:
           rm -rf *
 
       - name: '🧰 Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -59,7 +59,7 @@ jobs:
           -t package include_test debruijn_test utils_test
 
       - name: '📦 Package'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-artifacts-linux-${{ matrix.os }}
           path: |
@@ -90,7 +90,7 @@ jobs:
           sudo apt-get install -y libbz2-1.0 openmpi-bin libopenmpi-dev
 
       - name: '📦 Download package'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-linux-${{ matrix.os }}
           path: ${{env.INSTALL_DIR}}
@@ -140,7 +140,7 @@ jobs:
           rm -rf *
 
       - name: '🧰 Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -151,7 +151,7 @@ jobs:
           sudo apt-get install -y libbz2-1.0 openmpi-bin libopenmpi-dev
 
       - name: '📦 Download package'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-linux-${{ matrix.os }}
           path: ${{env.BUILD_DIR}}
@@ -217,7 +217,7 @@ jobs:
           sudo apt-get install -y libbz2-1.0 openmpi-bin libopenmpi-dev
 
       - name: '📦 Download package'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-linux-${{ matrix.os }}
           path: ${{env.INSTALL_DIR}}
@@ -256,7 +256,7 @@ jobs:
           rm -rf *
 
       - name: '🧰 Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -357,7 +357,7 @@ jobs:
           -t package include_test debruijn_test
 
       - name: '📦 Package'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-artifacts-mac-${{ matrix.arch }}
           path: |
@@ -396,7 +396,7 @@ jobs:
           fi
 
       - name: '📦 Download package'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-mac-${{ matrix.arch }}
           path: ${{env.INSTALL_DIR}}
@@ -454,12 +454,12 @@ jobs:
           rm -rf *
 
       - name: '🧰 Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
       - name: '📦 Download package'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-mac-${{ matrix.arch }}
           path: ${{env.BUILD_DIR}}
