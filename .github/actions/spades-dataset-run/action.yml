@@ -1,6 +1,8 @@
 name: 'SPAdes dataset run'
 description: >
   Download a SPAdes package artifact and run a dataset info via github_runner.py.
+  Caller must checkout the repo first (required to resolve this local action on
+  self-hosted runners with a dirty/empty workspace).
   (Historical TeamCity layout; runners are GH self-hosted / standalone.)
 
 inputs:
@@ -19,18 +21,6 @@ inputs:
 runs:
   using: composite
   steps:
-      - name: '🧹 Cleanup'
-        shell: bash
-        run: >
-          set -e &&
-          shopt -s dotglob &&
-          rm -rf *
-
-      - name: '🧰 Checkout'
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
       - name: '📦 Download package'
         uses: actions/download-artifact@v4
         with:

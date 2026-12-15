@@ -39,6 +39,17 @@ jobs:
             info: /data/spades_tests/SC_SE_P.marinus.info
     name: ${{ matrix.name }}
     steps:
+      - name: Cleanup
+        run: >
+          set -e &&
+          shopt -s dotglob &&
+          rm -rf *
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
       - name: Dataset run
         uses: ./.github/actions/spades-dataset-run
         with:
