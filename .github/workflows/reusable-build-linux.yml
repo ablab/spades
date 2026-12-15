@@ -1,0 +1,73 @@
+name: Reusable Linux SPAdes package build
+
+on:
+  workflow_call:
+    inputs:
+      artifact_name:
+        description: Upload artifact name (must be unique within an orchestrated run)
+        type: string
+        required: false
+        default: build-artifacts
+      cmake_extra:
+        description: Extra cmake flags (e.g. -DSPADES_USE_NCBISDK=ON for SRA)
+        type: string
+        required: false
+        default: ''
+      runner:
+        description: runs-on label for the build job
+        type: string
+        required: false
+        default: self-hosted
+
+env:
+  BUILD_TYPE: Release
+  BUILD_DIR: ${{ github.workspace }}/build
+  INSTALL_DIR: ${{ github.workspace }}/spades
+  SRC_DIR: ${{ github.workspace }}/src
+  PKG: SPAdes-*-Linux
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    name: '🚧 Build SPAdes'
+
+    steps:
+      - name: '🧹 Cleanup'
+        run: >
+          set -e &&
+          shopt -s dotglob &&
+          rm -rf *
+
+      - name: '🧰 Checkout'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: '⚙️ Install ccache'
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          variant: sccache
+          key: sccache-${{ env.BUILD_TYPE }}
+
+      - name: '⚙️ Configure CMake'
+        run: >
+          cmake
+          -B ${{ env.BUILD_DIR }}
+          -S ${{ env.SRC_DIR }}
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          ${{ inputs.cmake_extra }}
+          -DCMAKE_INSTALL_PREFIX=${{ env.INSTALL_DIR }}
+
+      - name: '🚧 Build'
+        run: >
+          cmake
+          --build ${{ env.BUILD_DIR }}
+          -j16
+          -t package
+
+      - name: '📦 Package'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: |
+            ${{ env.BUILD_DIR }}/${{ env.PKG }}.tar.gz

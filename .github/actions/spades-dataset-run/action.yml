@@ -1,0 +1,41 @@
+name: 'SPAdes dataset run'
+description: >
+  Download a SPAdes package artifact and run a dataset info via github_runner.py.
+  Caller must checkout the repo first (required to resolve this local action on
+  self-hosted runners with a dirty/empty workspace).
+  (Historical TeamCity layout; runners are GH self-hosted / standalone.)
+
+inputs:
+  artifact_name:
+    description: Artifact name uploaded by the package build
+    required: false
+    default: build-artifacts
+  info_file:
+    description: Absolute path to the .info file on the runner
+    required: true
+  extra_args:
+    description: Extra args for github_runner.py (before the info file)
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+      - name: '📦 Download package'
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ github.workspace }}/spades
+
+      - name: '📦 Unpack package'
+        shell: bash
+        working-directory: ${{ github.workspace }}/spades
+        run: tar -zxf SPAdes-*-Linux.tar.gz
+
+      - name: 'Assembly'
+        shell: bash
+        run: >
+          ${{ github.workspace }}/src/test/teamcity/github_runner.py
+          --spades_path ${{ github.workspace }}/spades/SPAdes-*-Linux/bin
+          --no_contig_archive ${{ inputs.extra_args }}
+          ${{ inputs.info_file }}
