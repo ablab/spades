@@ -1,0 +1,79 @@
+# Orchestrator for PR / branch / tag CI.
+# After merge, update branch-protection required checks to this workflow's
+# job names (at least: basic, gcc, splitter, usecases). Per-leaf workflow
+# names no longer appear on pull_request / push.
+name: CI
+
+on:
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'mkdocs.yml'
+  push:
+    branches:
+      - master
+      - main
+      - next
+    tags:
+      - '*'
+    paths-ignore:
+      - 'docs/**'
+      - 'mkdocs.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Stage 1: fast smoke / unit / toolchain checks
+  basic:
+    uses: ./.github/workflows/basic.yml
+
+  gcc:
+    uses: ./.github/workflows/gcc.yml
+
+  splitter:
+    uses: ./.github/workflows/splitter.yml
+
+  # Stage 2: mid-tier curated datasets
+  usecases:
+    needs: [basic, gcc, splitter]
+    uses: ./.github/workflows/usecases.yml
+
+  # Stage 3: full dataset / mode regression suites (parallel after usecases)
+  meta:
+    needs: [usecases]
+    uses: ./.github/workflows/meta.yml
+
+  rna:
+    needs: [usecases]
+    uses: ./.github/workflows/rna.yml
+
+  isolated:
+    needs: [usecases]
+    uses: ./.github/workflows/isolated.yml
+
+  single_cell:
+    needs: [usecases]
+    uses: ./.github/workflows/single_cell.yml
+
+  long_reads:
+    needs: [usecases]
+    uses: ./.github/workflows/long_reads.yml
+
+  mate_pairs:
+    needs: [usecases]
+    uses: ./.github/workflows/mate_pairs.yml
+
+  iontorrent:
+    needs: [usecases]
+    uses: ./.github/workflows/iontorrent.yml
+
+  sra:
+    needs: [usecases]
+    uses: ./.github/workflows/sra.yml
+
+  full_runs:
+    needs: [usecases]
+    uses: ./.github/workflows/full_runs.yml

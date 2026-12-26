@@ -1,21 +1,8 @@
 name: SPAdes basic tests
 
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-      - main
-      - next
-    tags:
-      - '*'
-    paths-ignore:
-      - 'docs/**'
-      - 'mkdocs.yml'
-  pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - 'mkdocs.yml'
 
 env:
   BUILD_TYPE: Release
@@ -41,7 +28,7 @@ jobs:
           rm -rf *
 
       - name: '🧰 Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -72,7 +59,7 @@ jobs:
           -t package include_test debruijn_test utils_test
 
       - name: '📦 Package'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-artifacts-linux-${{ matrix.os }}
           path: |
@@ -103,7 +90,7 @@ jobs:
           sudo apt-get install -y libbz2-1.0 openmpi-bin libopenmpi-dev
 
       - name: '📦 Download package'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-linux-${{ matrix.os }}
           path: ${{env.INSTALL_DIR}}
@@ -153,7 +140,7 @@ jobs:
           rm -rf *
 
       - name: '🧰 Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -164,7 +151,7 @@ jobs:
           sudo apt-get install -y libbz2-1.0 openmpi-bin libopenmpi-dev
 
       - name: '📦 Download package'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-linux-${{ matrix.os }}
           path: ${{env.BUILD_DIR}}
@@ -230,7 +217,7 @@ jobs:
           sudo apt-get install -y libbz2-1.0 openmpi-bin libopenmpi-dev
 
       - name: '📦 Download package'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-linux-${{ matrix.os }}
           path: ${{env.INSTALL_DIR}}
@@ -269,7 +256,7 @@ jobs:
           rm -rf *
 
       - name: '🧰 Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -281,43 +268,18 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ matrix.arch }}" == "x86_64" ]]; then
-            # llvm/libomp/gcc/open-mpi have no Intel Sequoia bottles. gcc@13
-            # does. Pour intel-tap bottles when hashes match; --available
-            # skips drift instead of failing. Never brew install openmpi
-            # (pulls latest gcc → multi-hour source build) — build Open MPI
-            # from the upstream tarball instead.
+            # No MPI/hpcSPAdes on Intel CI. Open MPI (brew or from source) is
+            # not worth the time. gcc@13 has official Intel bottles; pour
+            # gmp/zstd/lz4/xz from the intel tap (gcc@13 deps with no
+            # official Sequoia bottles).
             brew tap adriank1410/intel
             brew trust adriank1410/intel
             brew trust --command adriank1410/intel/intel
-            # On GHA Intel runners only gmp reliably matches the intel registry;
-            # pkgconf/openssl@4/libevent/lz4/xz/zstd report "no compatible
-            # bottle" despite formulae.brew.sh hashes matching — use
-            # --available for those. hwloc has no intel bottle at all.
-            brew intel upgrade gmp --apply
-            brew intel upgrade pkgconf openssl@4 libevent lz4 xz zstd --available --apply
-            brew install gcc@13 bzip2 hwloc libevent pmix prrte
+            brew intel upgrade gmp zstd lz4 xz --available --apply
+            brew install gcc@13 bzip2
             # Runner images ship a broken AvailabilityInternal.h in gcc's
             # include-fixed; same workaround as release.yml.
             rm -f /usr/local/Cellar/gcc@13/*/lib/gcc/13/gcc/x86_64-apple*/13/include-fixed/AvailabilityInternal.h
-
-            OMPI_ROOT="${{ runner.temp }}/openmpi"
-            OMPI_VER=5.0.11
-            curl -fsSL "https://download.open-mpi.org/release/open-mpi/v${OMPI_VER%.*}/openmpi-${OMPI_VER}.tar.bz2" \
-              | tar -xjf - -C "${{ runner.temp }}"
-            (
-              cd "${{ runner.temp }}/openmpi-${OMPI_VER}"
-              ./configure --prefix="${OMPI_ROOT}" \
-                CC=gcc-13 CXX=g++-13 \
-                --disable-mpi-fortran \
-                --with-hwloc="$(brew --prefix hwloc)" \
-                --with-libevent="$(brew --prefix libevent)" \
-                --with-pmix="$(brew --prefix pmix)" \
-                --with-prrte="$(brew --prefix prrte)"
-              make -j"$(sysctl -n hw.ncpu)"
-              make install
-            )
-            echo "OMPI_ROOT=${OMPI_ROOT}" >> "$GITHUB_ENV"
-            echo "${OMPI_ROOT}/bin" >> "$GITHUB_PATH"
           else
             brew install llvm libomp bzip2 openmpi
           fi
@@ -337,12 +299,13 @@ jobs:
             -B "$BUILD_DIR"
             -S "$SRC_DIR"
             -DSPADES_USE_NCBISDK=ON
-            -DSPADES_ENABLE_PROJECTS=all
             -DCMAKE_C_COMPILER_LAUNCHER=sccache
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           )
           if [[ "${{ matrix.arch }}" == "x86_64" ]]; then
+            # release == all projects except hpcspades (no MPI)
             cmake_args+=(
+              -DSPADES_ENABLE_PROJECTS=release
               -DCMAKE_C_COMPILER=gcc-13
               -DCMAKE_CXX_COMPILER=g++-13
               -DOpenMP_CXX_FLAGS:STRING=-fopenmp
@@ -350,11 +313,10 @@ jobs:
               -DOpenMP_C_FLAGS:STRING=-fopenmp
               -DOpenMP_C_LIB_NAMES:STRING=gomp
               -DOpenMP_gomp_LIBRARY=libgomp.a
-              -DMPI_C_COMPILER="${OMPI_ROOT}/bin/mpicc"
-              -DMPI_CXX_COMPILER="${OMPI_ROOT}/bin/mpicxx"
             )
           else
             cmake_args+=(
+              -DSPADES_ENABLE_PROJECTS=all
               -DCMAKE_C_COMPILER="$(brew --prefix llvm)/bin/clang"
               -DCMAKE_CXX_COMPILER="$(brew --prefix llvm)/bin/clang++"
               -DCMAKE_EXE_LINKER_FLAGS="-L$(brew --prefix llvm)/lib/c++"
@@ -370,7 +332,7 @@ jobs:
           -t package include_test debruijn_test
 
       - name: '📦 Package'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-artifacts-mac-${{ matrix.arch }}
           path: |
@@ -409,7 +371,7 @@ jobs:
           fi
 
       - name: '📦 Download package'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-mac-${{ matrix.arch }}
           path: ${{env.INSTALL_DIR}}
@@ -467,12 +429,12 @@ jobs:
           rm -rf *
 
       - name: '🧰 Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
       - name: '📦 Download package'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-mac-${{ matrix.arch }}
           path: ${{env.BUILD_DIR}}
