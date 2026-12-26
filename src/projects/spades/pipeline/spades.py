@@ -685,10 +685,11 @@ def main(args):
 
     except KeyboardInterrupt:
         log.info("Ctrl + C pressed, killing jobs...")
-        if executor is not None:
+        if executor is not None and jobs is not None:
             for job in jobs:
                 log.info("Killing " + job)
                 executor.kill(job)
+        sys.exit(130)
     except Exception:
         exc_type, exc_value, _ = sys.exc_info()
         if exc_type == SystemExit:

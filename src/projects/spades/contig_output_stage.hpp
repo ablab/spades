@@ -10,6 +10,9 @@
 
 #include "pipeline/stage.hpp"
 
+#include <map>
+#include <string>
+
 namespace debruijn_graph {
 
 
@@ -26,15 +29,19 @@ public:
     };
     typedef std::map<Kind, std::string> OutputList;
 
-    ContigOutput(OutputList list)
+    ContigOutput(OutputList list, std::string id = "contig_output")
             : AssemblyStage("Contig Output", "contig_output"),
-              outputs_(std::move(list)) {}
+              id_storage_(std::move(id)),
+              outputs_(std::move(list)) {
+        id_ = id_storage_.c_str();
+    }
 
     void save(const graph_pack::GraphPack &, const std::filesystem::path &, const char *) const override { }
     void run(graph_pack::GraphPack &gp, const char *) override;
 
     bool constant() const override { return true; }
 private:
+    std::string id_storage_;
     OutputList outputs_;
 };
 

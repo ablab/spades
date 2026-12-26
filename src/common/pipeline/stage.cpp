@@ -154,8 +154,7 @@ StageManager::prepare_run(graph_pack::GraphPack& g,
             if (!last_saves.empty()) {
                 auto last_stage = std::find_if(stages_.begin(), stages_.end(), StageIdComparator(last_saves.c_str()));
                 if (last_stage == stages_.end()) {
-                    WARN("Nothing to continue");
-                    // return; FIXME: check it out
+                    FATAL_PARAM_ERROR("Cannot continue from unknown checkpoint stage: " << last_saves);
                 }
                 start_stage = std::next(last_stage);
             } else {

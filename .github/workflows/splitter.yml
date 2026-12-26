@@ -91,25 +91,62 @@ jobs:
           fetch-depth: 1
 
       - name: 'Install dependencies'
-        run: >
-          brew install llvm libomp bzip2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.arch }}" == "x86_64" ]]; then
+            # gcc@13 has an Intel Sequoia bottle; gmp/zstd often do not.
+            # Pour intel-tap bottles when the formula hash matches; --available
+            # skips mismatches instead of failing the job (lz4/xz/zstd drift).
+            brew tap adriank1410/intel
+            brew trust adriank1410/intel
+            brew trust --command adriank1410/intel/intel
+            brew intel upgrade gmp zstd lz4 xz --available --apply
+            brew install gcc@13 bzip2
+            rm -f /usr/local/Cellar/gcc@13/*/lib/gcc/13/gcc/x86_64-apple*/13/include-fixed/AvailabilityInternal.h
+          else
+            brew install llvm libomp bzip2
+          fi
 
       - name: 'Install ccache'
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           variant: sccache
+          # brew sccache pulls llvm+rust from source on Intel Sequoia.
+          install: binary
           key: sccache-splitter-${{env.BUILD_TYPE}}-${{ matrix.os }}
 
       - name: 'Configure CMake'
-        run: >
-          cmake
-          -B $BUILD_DIR
-          -S $SRC_DIR
-          -DSPADES_ENABLE_PROJECTS=splitter
-          -DCMAKE_C_COMPILER=$(brew --prefix llvm)/bin/clang
-          -DCMAKE_CXX_COMPILER=$(brew --prefix llvm)/bin/clang++
-          -DCMAKE_EXE_LINKER_FLAGS=-L$(brew --prefix llvm)/lib/c++
-          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+        run: |
+          set -euo pipefail
+          cmake_args=(
+            -B "$BUILD_DIR"
+            -S "$SRC_DIR"
+            -DSPADES_ENABLE_PROJECTS=splitter
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          )
+          if [[ "${{ matrix.arch }}" == "x86_64" ]]; then
+            cmake_args+=(
+              -DCMAKE_C_COMPILER=gcc-13
+              -DCMAKE_CXX_COMPILER=g++-13
+              -DOpenMP_CXX_FLAGS:STRING=-fopenmp
+              -DOpenMP_CXX_LIB_NAMES:STRING=gomp
+              -DOpenMP_C_FLAGS:STRING=-fopenmp
+              -DOpenMP_C_LIB_NAMES:STRING=gomp
+              -DOpenMP_gomp_LIBRARY=libgomp.a
+            )
+          else
+            cmake_args+=(
+              -DCMAKE_C_COMPILER="$(brew --prefix llvm)/bin/clang"
+              -DCMAKE_CXX_COMPILER="$(brew --prefix llvm)/bin/clang++"
+              -DCMAKE_EXE_LINKER_FLAGS="-L$(brew --prefix llvm)/lib/c++"
+            )
+          fi
+          cmake "${cmake_args[@]}"
 
       - name: 'Build'
         run: >

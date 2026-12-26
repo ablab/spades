@@ -222,8 +222,25 @@ jobs:
           fetch-depth: 1
 
       - name: '⚙️ Install dependencies'
-        run: >
-          brew install bzip2 mmv openmpi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        run: |
+          set -euo pipefail
+          # release preset excludes hpcspades — no Open MPI needed.
+          # Do not brew install openmpi on Intel: it depends_on latest gcc,
+          # which has no Sequoia bottle and source-builds for hours.
+          if [[ "${{ matrix.arch }}" == "x86_64" ]]; then
+            brew tap adriank1410/intel
+            brew trust adriank1410/intel
+            brew trust --command adriank1410/intel/intel
+            # Pour matching intel bottles; skip hash-mismatched deps.
+            brew intel upgrade gmp zstd lz4 xz --available --apply
+            brew install gcc@13 bzip2 mmv
+          else
+            brew install gcc@13 bzip2 mmv
+          fi
 
       - name: '💩 Fix gcc / MacSDK trash'
         run: >

@@ -212,7 +212,6 @@ shared_ptr<PathExtender> ExtendersGenerator::MakeMatePairScaffoldingExtender(siz
     shared_ptr<PairedInfoLibrary> paired_lib;
     INFO("Creating Scaffolding 2015 extender for lib #" << lib_index);
 
-    //FIXME: DimaA
     if (paired_indices[lib_index].size() > clustered_indices[lib_index].size()) {
         INFO("Paired unclustered indices not empty, using them");
         paired_lib = MakeNewLib(graph_, lib, paired_indices[lib_index]);
@@ -220,7 +219,7 @@ shared_ptr<PathExtender> ExtendersGenerator::MakeMatePairScaffoldingExtender(siz
         INFO("clustered indices not empty, using them");
         paired_lib = MakeNewLib(graph_, lib, clustered_indices[lib_index]);
     } else {
-        ERROR("All paired indices are empty!");
+        FATAL_ERROR("All paired indices are empty for scaffolding library #" << lib_index);
     }
 
     //TODO::was copypasted from MakeScaffoldingExtender, refactor 2015 extension chooser

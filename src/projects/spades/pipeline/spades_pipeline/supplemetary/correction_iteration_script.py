@@ -80,10 +80,10 @@ def main():
         support.sys_call(command, log)
 
         if not os.path.isfile(result_corrected_filename):
-            log.error("mismatch correction finished abnormally: %s not found!" % result_corrected_filename)
+            support.error("mismatch correction finished abnormally: %s not found!" % result_corrected_filename,
+                          log)
 
-        if os.path.isfile(result_corrected_filename):
-            shutil.copyfile(result_corrected_filename, args.corrected)
+        shutil.copyfile(result_corrected_filename, args.corrected)
 
 
 if __name__ == "__main__":
