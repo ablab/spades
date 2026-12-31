@@ -69,7 +69,6 @@ public:
 
     bool Write(std::ostream& file, const TellSeqRead& r) const {
         auto tag = tagger_(r);
-        INFO("" << r);
         return r.BinWrite(file,
                           rc1_, rc2_,
                           tag, tag);

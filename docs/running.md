@@ -256,6 +256,48 @@ High-quality MP data can be used for mate-pair only assembly.
     Orientation of reads for high-quality mate-pair library number `<#>` (`<#>` = 1,2,..,9; `<or>` = "fr","rf","ff").
     The default orientation for high-quality mate-pair libraries is forward-reverse (`--> <--`). For example, to specify reverse-forward orientation for the first high-quality mate-pair library, you should use the flag: `--hqmp1-rf `
 
+#### Linked-read libraries
+
+Linked reads (read clouds) are paired-end reads that also carry a barcode of the long DNA molecule they come from. SPAdes uses them as a paired-end library and, in addition, maps the barcodes to the assembly graph. Only one linked-read library per run is currently supported.
+
+10x Genomics Chromium reads must have the barcode as a `BX:Z:` (or `BC:Z:`) tag in the comment of the read header, as produced e.g. by `longranger basic`:
+
+``` plain
+@A00123:8:H5KJ2DSXX:1:1101:10004:10019 BX:Z:AAACACCAGCGATATA-1
+```
+
+Pairs whose two reads have different or missing barcodes are used as plain paired-end reads only.
+
+`--gemcode<#>-12 <file_name> `
+    File with interlaced reads for 10x linked-read library number `<#>` (`<#>` = 1,2,..,9).
+
+`--gemcode<#>-1 <file_name> `
+    File with left reads for 10x linked-read library number `<#>` (`<#>` = 1,2,..,9).
+
+`--gemcode<#>-2 <file_name> `
+    File with right reads for 10x linked-read library number `<#>` (`<#>` = 1,2,..,9).
+
+`--gemcode<#>-s <file_name> `
+    File with unpaired reads for 10x linked-read library number `<#>` (`<#>` = 1,2,..,9).
+
+`--gemcode<#>-<or> `
+    Orientation of reads for 10x linked-read library number `<#>` (`<#>` = 1,2,..,9; `<or>` = "fr","rf","ff"). The default orientation is forward-reverse (`--> <--`).
+
+TELL-Seq reads come as three files: left reads, right reads and barcode (index, I1) reads, with exactly one barcode read per read pair in the same order.
+
+`--tellseq<#>-1 <file_name> `, `--tellseq<#>-2 <file_name> `, `--tellseq<#>-12 <file_name> `, `--tellseq<#>-s <file_name> `, `--tellseq<#>-<or> `
+    As for 10x linked-read libraries.
+
+`--tellseq<#>-a <file_name> `
+    File with barcode reads for TELL-Seq library number `<#>` (`<#>` = 1,2,..,9). One file is needed for every pair of files with left and right reads.
+
+For example:
+
+``` bash
+spades.py --gemcode1-1 lib_R1.fastq.gz --gemcode1-2 lib_R2.fastq.gz -o spades_output
+spades.py --tellseq1-1 lib_R1.fastq.gz --tellseq1-2 lib_R2.fastq.gz --tellseq1-a lib_I1.fastq.gz -o spades_output
+```
+
 #### Specifying data for hybrid assembly
 
 `--pacbio <file_name> `
@@ -284,14 +326,15 @@ High-quality MP data can be used for mate-pair only assembly.
 An alternative way to specify an input data set for SPAdes is to create a [YAML](http://www.yaml.org/) data set file. By using a YAML file you can provide an unlimited number of paired-end, mate-pair and unpaired libraries. Basically, a YAML data set file is a text file, in which input libraries are provided as a comma-separated list in square brackets. Each library is provided in braces as a comma-separated list of attributes. The following attributes are available:
 
 -   orientation ("fr", "rf", "ff")
--   type ("paired-end", "mate-pairs", "hq-mate-pairs", "single", "pacbio", "nanopore", "sanger", "trusted-contigs", "untrusted-contigs")
+-   type ("paired-end", "mate-pairs", "hq-mate-pairs", "clouds10x", "tell-seq", "single", "pacbio", "nanopore", "sanger", "trusted-contigs", "untrusted-contigs")
 -   interlaced reads (comma-separated list of files with interlaced reads)
 -   left reads (comma-separated list of files with left reads)
 -   right reads (comma-separated list of files with right reads)
 -   single reads (comma-separated list of files with single reads or unpaired reads from paired library)
 -   merged reads (comma-separated list of files with [merged reads](input.md#paired-read-libraries))
+-   aux (comma-separated list of files with TELL-Seq barcode reads, one per pair of left and right read files)
 
-To properly specify a library you should provide its type and at least one file with reads. Orientation is an optional attribute. Its default value is "fr" (forward-reverse) for paired-end libraries and "rf" (reverse-forward) for mate-pair libraries.
+To properly specify a library you should provide its type and at least one file with reads. Orientation is an optional attribute. Its default value is "fr" (forward-reverse) for paired-end and linked-read libraries and "rf" (reverse-forward) for mate-pair libraries.
 
 The value for each attribute is given after a colon. Comma-separated lists of files should be given in square brackets. For each file you should provide its full path in double quotes. Make sure that files with right reads are given in the same order as corresponding files with left reads.
 

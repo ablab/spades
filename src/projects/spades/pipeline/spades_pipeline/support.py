@@ -386,6 +386,8 @@ def pretty_print_reads(dataset_data, indent="    "):
             else:
                 value = str(reads_library[reads_type])
             log.info("%s  %s: %s" % (indent, reads_type, value))
+        if "aux" in reads_library:
+            log.info("%s  barcode (aux) reads: %s" % (indent, str(reads_library["aux"])))
 
 # END: for processing YAML files
 

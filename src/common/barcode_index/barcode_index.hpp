@@ -797,6 +797,15 @@ class FrameBarcodeIndex: public BarcodeIndex<Graph, FrameEdgeEntry<Graph>> {
         frame_size_ = frame_size;
     }
 
+    void Clear() {
+        edge_to_entry_.clear();
+        frame_size_ = 0;
+    }
+
+    bool IsBuilt() const {
+        return frame_size_ != 0;
+    }
+
     void InitialFillMap() {
         VERIFY_DEV(frame_size_ != 0);
         VERIFY_DEV(edge_to_entry_.empty());

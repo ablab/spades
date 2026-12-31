@@ -10,6 +10,7 @@
 
 #include "barcode_index_construction.hpp"
 #include "barcode_index/barcode_index_builder.hpp"
+#include "barcode_index/barcode_index_construction.hpp"
 
 #include "utils/verify.hpp"
 
@@ -27,20 +28,10 @@ void ConstructBarcodeIndex(barcode_index::FrameBarcodeIndex<debruijn_graph::Grap
                            bool bin_load,
                            bool bin_save) {
     if (!bin_load) {
-        const std::vector<std::string> barcode_prefices = {"BC:Z:", "BX:Z:"};
 //        alignment::BWAReadMapper<debruijn_graph::Graph> mapper(graph);
         const unsigned min_occ = 2;
         alignment::ShortKMerReadMapper mapper(graph, workdir, mapping_k, min_occ);
-        FrameConcurrentBarcodeIndexBuffer<debruijn_graph::Graph> buffer(graph, frame_size);
-        FrameBarcodeIndexBuilder barcode_index_builder(graph, mapper, barcode_prefices, frame_size, nthreads);
-        bool is_tellseq = lib.type() == io::LibraryType::TellSeqReads;
-        if (!is_tellseq) {
-            barcode_index_builder.ConstructBarcodeIndex(io::paired_easy_readers(lib, false, 0), barcode_index, is_tellseq);
-        }
-        else {
-            INFO("Constructing from tellseq lib");
-            barcode_index_builder.ConstructBarcodeIndex(io::tellseq_easy_readers(lib, false, 0), barcode_index, is_tellseq);
-        }
+        barcode_index::ConstructBarcodeIndex(barcode_index, lib, graph, mapper, frame_size, nthreads);
         INFO("Barcode index construction finished.");
 
         if (bin_save) {

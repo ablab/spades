@@ -202,6 +202,10 @@ struct pe_config {
     };
 
 
+    struct ReadCloudT {
+        size_t frame_size;
+    };
+
     struct MainPEParamsT {
         bool debug_output;
         std::filesystem::path etc_dir;
@@ -210,6 +214,7 @@ struct pe_config {
         VisualizeParamsT viz;
         ParamSetT param_set;
         AllLongReads long_reads;
+        ReadCloudT read_cloud;
     }; // params;
 
 };

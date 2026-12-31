@@ -46,7 +46,8 @@ ireadstream(const std::filesystem::path &filename) : filename_(filename), offset
     is_open_ = open(filename);
 }
 
-ireadstream(const std::filesystem::path &filename, int offset) : filename_(filename), offset_(offset) {
+ireadstream(const std::filesystem::path &filename, int offset, bool keep_comments = false)
+        : filename_(filename), offset_(offset), keep_comments_(keep_comments) {
     is_open_ = open(filename);
 }
 
@@ -101,6 +102,7 @@ ireadstream &operator>>(Read &r) {
         return *this;
     }
     r.setName(seq_->name.s);
+    r.setComment(keep_comments_ && seq_->comment.l ? seq_->comment.s : "");
     if (seq_->qual.s) {
         r.setQuality(seq_->qual.s, offset_);
     }
@@ -129,6 +131,7 @@ kseq_t *seq_;
 bool is_open_;
 bool eof_;
 int offset_;
+bool keep_comments_ = false;
 
 /*
  * open i's file with FASTQ reads,

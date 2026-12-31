@@ -32,7 +32,9 @@ public:
     void LoadImpl(BinIStream &str, Type &mapper) override {
         size_t frame_size;
         str >> frame_size;
-        mapper.SetFrameSize(frame_size);
+        mapper.Clear();
+        if (frame_size)
+            mapper.SetFrameSize(frame_size);
         str >> mapper;
     }
 };

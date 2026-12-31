@@ -300,6 +300,9 @@ void FullPackIO::Save(const std::string &basename, const Type &gp) {
 
     //8. Save trusted paths
     SaveComponent<path_extend::TrustedPathsContainer>(basename, gp);
+
+    //9. Save barcode index
+    SaveComponent<barcode_index::FrameBarcodeIndex<Graph>>(basename, gp);
 }
 
 bool FullPackIO::Load(const std::string &basename, Type &gp) {
@@ -331,6 +334,9 @@ bool FullPackIO::Load(const std::string &basename, Type &gp) {
     //8. Load trusted paths
     LoadComponent<path_extend::TrustedPathsContainer>(basename, gp);
 
+    //9. Load barcode index
+    LoadComponent<barcode_index::FrameBarcodeIndex<Graph>>(basename, gp);
+
     return true;
 }
 
@@ -359,6 +365,9 @@ void FullPackIO::BinWrite(std::ostream &os, const Type &gp) {
 
     //7. Write SS coverage
     BinWriteComponent<SSCoverageContainer>(os, gp);
+
+    //8. Write barcode index
+    BinWriteComponent<barcode_index::FrameBarcodeIndex<Graph>>(os, gp);
 }
 
 bool FullPackIO::BinRead(std::istream &is, Type &gp) {
@@ -387,6 +396,9 @@ bool FullPackIO::BinRead(std::istream &is, Type &gp) {
 
     //7. Read SS coverage
     BinReadComponent<SSCoverageContainer>(is, gp);
+
+    //8. Read barcode index
+    BinReadComponent<barcode_index::FrameBarcodeIndex<Graph>>(is, gp);
 
     return true;
 }

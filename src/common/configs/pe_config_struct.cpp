@@ -247,6 +247,12 @@ void load(pe_config::AllLongReads& p, boost::property_tree::ptree const& pt,
     load(p.rna_long_reads, pt, "rna_long_reads", complete);
 }
 
+void load(pe_config::ReadCloudT& p, boost::property_tree::ptree const& pt,
+          bool complete) {
+    using config_common::load;
+    load(p.frame_size, pt, "frame_size", complete);
+}
+
 void load(pe_config::MainPEParamsT& p, boost::property_tree::ptree const& pt,
           bool complete) {
     using config_common::load;
@@ -255,6 +261,7 @@ void load(pe_config::MainPEParamsT& p, boost::property_tree::ptree const& pt,
     load(p.viz, pt, "visualize", complete);
     load(p.param_set, pt, "params", complete);
     load(p.long_reads, pt, "long_reads", complete);
+    load(p.read_cloud, pt, "read_cloud", complete);
     if (!p.debug_output) {
         p.output.DisableAll();
         p.viz.DisableAll();

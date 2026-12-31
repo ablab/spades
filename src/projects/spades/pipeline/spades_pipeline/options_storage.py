@@ -42,7 +42,9 @@ class OptionStorage:
         # we support up to MAX_LIBS_NUMBER libs for each type of short-reads libs
         self.MAX_LIBS_NUMBER = 9
         self.OLD_STYLE_READS_OPTIONS = ["--12", "-1", "-2", "-s", "--merged"]
-        self.SHORT_READS_TYPES = {"pe": "paired-end", "s": "single", "mp": "mate-pairs", "hqmp": "hq-mate-pairs"}
+        self.SHORT_READS_TYPES = {"pe": "paired-end", "s": "single", "mp": "mate-pairs", "hqmp": "hq-mate-pairs",
+                                  "gemcode": "clouds10x", "tellseq": "tell-seq"}
+        self.READ_CLOUD_TYPES = ["clouds10x", "tell-seq"]
         # other libs types:
         self.LONG_READS_TYPES = ["pacbio", "sanger", "nanopore", "trusted-contigs", "untrusted-contigs", "fl-rna"]
         self.GRAPH_READS_TYPES = ["assembly-graph"]
@@ -95,7 +97,7 @@ class OptionStorage:
         self.ITERATIONS = 1
         self.TMP_DIR = "tmp"
 
-        self.READS_TYPES_USED_IN_CONSTRUCTION = ["paired-end", "single", "hq-mate-pairs"]
+        self.READS_TYPES_USED_IN_CONSTRUCTION = ["paired-end", "single", "hq-mate-pairs", "clouds10x", "tell-seq"]
         self.READS_TYPES_USED_IN_RNA_SEQ = ["paired-end", "single", "trusted-contigs", "untrusted-contigs", "pacbio", "nanopore", "fl-rna"]
 
         self.BASE_STAGE = "read_conversion"

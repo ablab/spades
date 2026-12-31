@@ -9,6 +9,7 @@
 project(spades CXX)
 
 add_library(spades-stages STATIC
+            barcode_index_construction.cpp
             gap_closer.cpp
             mismatch_correction.cpp
             pair_info_count.cpp
